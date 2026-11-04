@@ -1,0 +1,32 @@
+﻿using HarmonyLib;
+using OmniBonk.Services;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace OmniBonk.Patches.Interactables
+{
+    [HarmonyPatch(typeof(InteractableCharacterFight))]
+    internal static class InteractableCharacterFightPatches
+    {
+        private static readonly ISynchronizationService synchronizationService = Plugin.Services.GetService<ISynchronizationService>();
+
+        [HarmonyPrefix]
+        [HarmonyPatch(nameof(InteractableCharacterFight.SpawnEnemy))]
+        public static bool SpawnEnemy_Postfix(InteractableCharacterFight __instance)
+        {
+            if (!synchronizationService.HasNetplaySessionStarted())
+            {
+                return true;
+            }
+
+            var isServer = synchronizationService.IsServerMode() ?? false;
+            if (!isServer)
+            {
+                synchronizationService.OnInteractableFightEnemySpawned(__instance);
+                __instance.gameObject.SetActive(false);
+                return false;
+            }
+
+            return true;
+        }
+    }
+}

@@ -1,0 +1,16 @@
+﻿# OmniBonk Changelog
+# Shown in game after an update: write it for players.
+# Format:
+# [version."X.Y.Z"]
+# changes = [
+#     "Change 1 description",
+#     "Change 2 description",
+# ]
+
+[version."1.0.0"]
+changes = [
+    "Enjoy this initial release!"
+    "A lot of things are sync now, including game mechanics and vfx.",
+    "Skip chest animation won't cause any issue on Shared Experience."
+    "Endless run, No Projectile and Enemies cap. Go Bonkers with it!",
+]

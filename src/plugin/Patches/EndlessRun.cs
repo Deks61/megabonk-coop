@@ -1,0 +1,239 @@
+using Assets.Scripts.Managers;
+using HarmonyLib;
+using OmniBonk.Helpers;
+using OmniBonk.Services;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace OmniBonk.Patches
+{
+    /// <summary>
+    /// Gated on "initialized", not "started": the session is already <c>LoadingNextLevel</c> here.
+    /// No ownership check: every peer runs its own stage load and nothing is sent.
+    /// </summary>
+    [HarmonyPatch(typeof(MapController))]
+    internal static class EndlessStageLoadPatches
+    {
+        private static readonly ISynchronizationService synchronizationService = Plugin.Services.GetService<ISynchronizationService>();
+        private static readonly IEndlessRunService endlessRunService = Plugin.Services.GetService<IEndlessRunService>();
+
+        /// <summary><c>StartNewMap</c> (0x1804222F0) calls <c>LoadNextStage</c> for the first stage.</summary>
+        private static bool startingRun;
+
+        private static bool InEndless
+            => !startingRun && synchronizationService.HasNetplaySessionInitialized() && endlessRunService.Active;
+
+        [HarmonyPrefix]
+        [HarmonyPatch(nameof(MapController.StartNewMap))]
+        public static void StartNewMap_Prefix() => startingRun = true;
+
+        [HarmonyFinalizer]
+        [HarmonyPatch(nameof(MapController.StartNewMap))]
+        public static void StartNewMap_Finalizer() => startingRun = false;
+
+        // Prefix-false only when the service ran the other load method in this one's place.
+        [HarmonyPrefix]
+        [HarmonyPatch(nameof(MapController.LoadNextStage))]
+        public static bool LoadNextStage_Prefix()
+            => !InEndless || endlessRunService.OnStageLoadRequested(finalStageRequested: false);
+
+        [HarmonyPrefix]
+        [HarmonyPatch(nameof(MapController.LoadFinalStage))]
+        public static bool LoadFinalStage_Prefix()
+            => !InEndless || endlessRunService.OnStageLoadRequested(finalStageRequested: true);
+    }
+
+    /// <summary>OB-46: every regular room gets a portal after its boss (<c>CanSpawnPortal</c> 0x1804C5540).</summary>
+    [HarmonyPatch(typeof(InteractableBossSpawner))]
+    internal static class EndlessPortalPatches
+    {
+        private static readonly IEndlessRunService endlessRunService = Plugin.Services.GetService<IEndlessRunService>();
+
+        [HarmonyPostfix]
+        [HarmonyPatch(nameof(InteractableBossSpawner.CanSpawnPortal))]
+        public static void CanSpawnPortal_Postfix(ref bool __result)
+        {
+            if (endlessRunService.Active && !MapController.isFinalBossStage)
+            {
+                __result = true;
+            }
+        }
+    }
+
+    /// <summary>Prefix-false: the final-boss portal (<c>Interact</c>, 0x1804CCA20) would end the run.</summary>
+    [HarmonyPatch(typeof(InteractablePortalFinal))]
+    internal static class EndlessFinalPortalPatches
+    {
+        private static readonly IEndlessRunService endlessRunService = Plugin.Services.GetService<IEndlessRunService>();
+
+        [HarmonyPrefix]
+        [HarmonyPatch(nameof(InteractablePortalFinal.Interact))]
+        public static bool Interact_Prefix(InteractablePortalFinal __instance, ref bool __result)
+        {
+            if (!endlessRunService.NextRoomKnown)
+            {
+                return true;
+            }
+
+            if (__instance.done)
+            {
+                __result = false;
+                return false;
+            }
+
+            __instance.done = true;
+            MapController.LoadNextStage();
+            __result = true;
+            return false;
+        }
+    }
+    /// <summary>No ownership check: each peer handles its own arrival.</summary>
+    [HarmonyPatch]
+    internal static class EndlessGraveyardArrivalPatches
+    {
+        private static readonly ISynchronizationService synchronizationService = Plugin.Services.GetService<ISynchronizationService>();
+        private static readonly IEndlessRunService endlessRunService = Plugin.Services.GetService<IEndlessRunService>();
+
+        [HarmonyPrefix]
+        [HarmonyPatch(typeof(SpawnPlayerPortal), nameof(SpawnPlayerPortal.StartPortal))]
+        public static void StartPortal_Prefix(SpawnPlayerPortal __instance)
+        {
+            if (!synchronizationService.HasNetplaySessionInitialized() || !endlessRunService.TakeGraveyardArrival(out var room))
+            {
+                return;
+            }
+
+            EndlessGraveyard.Prepare(__instance, room);
+        }
+
+        // Per frame: one property read until an arrival is pending.
+        [HarmonyPostfix]
+        [HarmonyPatch(typeof(GameManager), nameof(GameManager.Update))]
+        public static void Update_Postfix(GameManager __instance)
+        {
+            if (!endlessRunService.Active || !__instance.IsPlaying() || !endlessRunService.TakeGraveyardActivation(out var room))
+            {
+                return;
+            }
+
+            EndlessGraveyard.Activate(room);
+        }
+
+        /// <summary>Prefix-false before the Ghost King fight: Update must not run ahead of <c>Activate</c>.</summary>
+        [HarmonyPrefix]
+        [HarmonyPatch(typeof(GraveyardBossRoom), "Update")]
+        public static bool BossRoomUpdate_Prefix(GraveyardBossRoom __instance)
+        {
+            if (!endlessRunService.Active || endlessRunService.CurrentRoom != EndlessRoom.GhostKing || __instance.isFightingBoss)
+            {
+                return true;
+            }
+
+            return __instance.isBossDefeated;
+        }
+    }
+
+    /// <summary>Exits are already synced, so this runs on every peer without an ownership check.</summary>
+    [HarmonyPatch]
+    internal static class EndlessGraveyardExitPatches
+    {
+        private static readonly ISynchronizationService synchronizationService = Plugin.Services.GetService<ISynchronizationService>();
+        private static readonly IEndlessRunService endlessRunService = Plugin.Services.GetService<IEndlessRunService>();
+
+        private static bool In(EndlessRoom room)
+            => endlessRunService.NextRoomKnown && endlessRunService.CurrentRoom == room && synchronizationService.HasNetplaySessionInitialized();
+
+        private static void LeaveRoom()
+        {
+            synchronizationService.TransitionToState(GameEvent.PortalOpened);
+            MapController.LoadNextStage();
+        }
+
+        [HarmonyPrefix]
+        [HarmonyPatch(typeof(InteractableCryptLeave), nameof(InteractableCryptLeave.Interact))]
+        public static bool CryptLeave_Prefix(InteractableCryptLeave __instance, ref bool __result)
+        {
+            if (!In(EndlessRoom.Crypt1) && !In(EndlessRoom.Crypt2))
+            {
+                return true;
+            }
+
+            __result = !__instance.hasInteracted && __instance.CanInteract();
+            if (__result)
+            {
+                __instance.hasInteracted = true;
+                LeaveRoom();
+            }
+
+            return false;
+        }
+
+        [HarmonyPrefix]
+        [HarmonyPatch(typeof(InteractableCrypt), nameof(InteractableCrypt.Interact))]
+        public static bool KeyDoor_Prefix(InteractableCrypt __instance, ref bool __result)
+        {
+            // Closed: the game's own message about the missing keys.
+            if (!In(EndlessRoom.Graveyard) || !__instance.IsOpen())
+            {
+                return true;
+            }
+
+            __result = !__instance.isDone && __instance.CanInteract();
+            if (__result)
+            {
+                __instance.isDone = true;
+                LeaveRoom();
+            }
+
+            return false;
+        }
+
+        [HarmonyPrefix]
+        [HarmonyPatch(typeof(InteractableGhostBossLeave), nameof(InteractableGhostBossLeave.Interact))]
+        public static bool GhostBossLeave_Prefix(InteractableGhostBossLeave __instance, ref bool __result)
+        {
+            if (!In(EndlessRoom.GhostKing))
+            {
+                return true;
+            }
+
+            __result = __instance.isBossDead && !__instance.hasInteracted && __instance.CanInteract();
+            if (__result)
+            {
+                __instance.hasInteracted = true;
+                LeaveRoom();
+            }
+
+            return false;
+        }
+    }
+    /// <summary>
+    /// <c>GameManager.Start</c> (0x180504200) raises <c>A_RunStarted</c> when <c>IsFirstStage()</c> (0x1804219B0),
+    /// resetting run stats and chest prices. <b>UNVERIFIED, not run in-game.</b>
+    /// </summary>
+    [HarmonyPatch]
+    internal static class EndlessRunContinuityPatches
+    {
+        private static readonly IEndlessRunService endlessRunService = Plugin.Services.GetService<IEndlessRunService>();
+
+        private static bool continuingRun;
+
+        [HarmonyPrefix]
+        [HarmonyPatch(typeof(GameManager), "Start")]
+        public static void Start_Prefix()
+            => continuingRun = endlessRunService.Active && endlessRunService.Transitions > 0;
+
+        [HarmonyFinalizer]
+        [HarmonyPatch(typeof(GameManager), "Start")]
+        public static void Start_Finalizer() => continuingRun = false;
+
+        [HarmonyPostfix]
+        [HarmonyPatch(typeof(MapController), nameof(MapController.IsFirstStage))]
+        public static void IsFirstStage_Postfix(ref bool __result)
+        {
+            if (continuingRun)
+            {
+                __result = false;
+            }
+        }
+    }
+}

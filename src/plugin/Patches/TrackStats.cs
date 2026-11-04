@@ -1,0 +1,39 @@
+﻿using Assets.Scripts.Actors;
+using Assets.Scripts.Actors.Enemies;
+using Assets.Scripts.Saves___Serialization.Progression.Stats;
+using HarmonyLib;
+using OmniBonk.Services;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace OmniBonk.Patches
+{
+    [HarmonyPatch(typeof(TrackStats))]
+    internal static class TrackStatsPatches
+    {
+        private static readonly ISynchronizationService synchronizationService = Plugin.Services.GetService<ISynchronizationService>();
+        private static readonly IPlayerManagerService playerManagerService = Plugin.Services.GetRequiredService<IPlayerManagerService>();
+        private static readonly ITrackerService trackerService = Plugin.Services.GetRequiredService<ITrackerService>();
+
+        /// <summary>Skips stats for kills made by another player.</summary>
+        [HarmonyPrefix]
+        [HarmonyPatch(nameof(TrackStats.OnEnemyDied))]
+        public static bool OnEnemyDied_Prefix(Enemy enemy, DamageContainer deathSource)
+        {
+            if (!synchronizationService.HasNetplaySessionStarted())
+            {
+                return true;
+            }
+
+            var tracks = trackerService.GetPlayerTrack();
+
+            if (tracks.kills == 0)
+            {
+                return false;
+            }
+
+            tracks.kills--;
+
+            return true;
+        }
+    }
+}

@@ -1,0 +1,48 @@
+﻿using Assets.Scripts.Inventory__Items__Pickups.Items;
+using HarmonyLib;
+using OmniBonk.Services;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace OmniBonk.Patches.Inventories
+{
+    [HarmonyPatch(typeof(ItemInventory))]
+    internal static class ItemInventoryPatches
+    {
+        private static readonly ISynchronizationService synchronizationService = Plugin.Services.GetService<ISynchronizationService>();
+
+
+        [HarmonyPostfix]
+        [HarmonyPatch(nameof(ItemInventory.AddItem), [typeof(EItem)])]
+        public static void AddItem_Postfix(EItem eItem)
+        {
+            if (!synchronizationService.HasNetplaySessionStarted())
+            {
+                return;
+            }
+
+            if (!Plugin.CAN_SEND_MESSAGES)
+            {
+                return;
+            }
+
+            synchronizationService.OnItemAdded(eItem);
+        }
+
+        [HarmonyPostfix]
+        [HarmonyPatch(nameof(ItemInventory.RemoveItem))]
+        public static void RemoveItem_Postfix(EItem eItem)
+        {
+            if (!synchronizationService.HasNetplaySessionStarted())
+            {
+                return;
+            }
+
+            if (!Plugin.CAN_SEND_MESSAGES)
+            {
+                return;
+            }
+
+            synchronizationService.OnItemRemoved(eItem);
+        }
+    }
+}
