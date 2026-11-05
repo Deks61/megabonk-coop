@@ -44,6 +44,9 @@ CodeCoverage/
 # MSBuild Binary and Structured Log
 *.binlog
 
+# Claude Code parallel session worktrees
+.claude/worktrees/
+
 # MSTest test Results
 [Tt]est[Rr]esult*/
 [Bb]uild[Ll]og.*
