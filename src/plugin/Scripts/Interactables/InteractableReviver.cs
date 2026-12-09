@@ -96,20 +96,52 @@ namespace OmniBonk.Scripts.Interactables
                 return;
             }
 
-            var isServer = synchronizationService.IsServerMode() ?? false;
+            var deadGhost = spawned;
+            spawned = null;
 
-            if (!isServer)
+            enemyManagerService.RemoveReviverEnemy_Name(deadGhost);
+
+            if (enemyDiedDelegate != null)
             {
-                return;
+                Enemy.A_EnemyDied -= enemyDiedDelegate;
+                enemyDiedDelegate = null;
             }
 
-            var respawnPosition = this.gameObject.transform.position + new Vector3(0, 2f, 0);
+            var isServer = synchronizationService.IsServerMode() ?? false;
+            if (isServer)
+            {
+                var respawnPosition = this.gameObject.transform.position + new Vector3(0, 2f, 0);
+                synchronizationService.OnRespawn(ownerId, respawnPosition);
+            }
 
-            synchronizationService.OnRespawn(ownerId, respawnPosition);
-            enemyManagerService.RemoveReviverEnemy_Name(spawned);
-
-            Enemy.A_EnemyDied -= enemyDiedDelegate;
             GameObject.Destroy(this.gameObject);
+        }
+
+        public new void OnDestroy()
+        {
+            try
+            {
+                base.OnDestroy();
+            }
+            catch
+            {
+                // Ignore if base cleanup runs during scene teardown.
+            }
+
+            try
+            {
+                if (enemyDiedDelegate != null)
+                {
+                    Enemy.A_EnemyDied -= enemyDiedDelegate;
+                    enemyDiedDelegate = null;
+                }
+            }
+            catch
+            {
+                // Ignore if Enemy static event was already torn down on exit.
+            }
+
+            spawned = null;
         }
 
         public override bool Interact()

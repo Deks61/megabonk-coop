@@ -1,4 +1,5 @@
 using Assets.Scripts.Actors.Enemies;
+using OmniBonk.Helpers;
 using OmniBonk.Services;
 using Microsoft.Extensions.DependencyInjection;
 using MonoMod.Utils;
@@ -60,13 +61,49 @@ namespace OmniBonk.Scripts.Enemies
             switchMaxDistance = distance;
         }
 
+        private bool IsPlayerStealthed(uint connectionId)
+            => RewardStealthHelper.IsLocalPlayerStealthed
+               && playerManagerService != null
+               && playerManagerService.IsLocalConnectionId(connectionId);
+
         private void PickANewTarget()
         {
             // FIX P1-4: shared buffer, no allocation. Safe: main thread, nothing below re-enters it.
             var alives = playerManagerService.GetAllPlayersAliveNonAlloc();
             if (alives.Count == 0) return;
 
-            var selectedPlayer = alives[Random.Range(0, alives.Count)];
+            int nonStealthedCount = 0;
+            for (int i = 0; i < alives.Count; i++)
+            {
+                if (!IsPlayerStealthed(alives[i].ConnectionId))
+                {
+                    nonStealthedCount++;
+                }
+            }
+
+            OmniBonk.Common.Models.Player selectedPlayer = null;
+            if (nonStealthedCount > 0)
+            {
+                int targetOrdinal = Random.Range(0, nonStealthedCount);
+                int ordinal = 0;
+                for (int i = 0; i < alives.Count; i++)
+                {
+                    if (IsPlayerStealthed(alives[i].ConnectionId))
+                    {
+                        continue;
+                    }
+
+                    if (ordinal == targetOrdinal)
+                    {
+                        selectedPlayer = alives[i];
+                        break;
+                    }
+
+                    ordinal++;
+                }
+            }
+
+            selectedPlayer ??= alives[Random.Range(0, alives.Count)];
 
             if (playerManagerService.IsRemoteConnectionId(selectedPlayer.ConnectionId))
             {
@@ -98,6 +135,16 @@ namespace OmniBonk.Scripts.Enemies
                 return;
             }
 
+            bool hasVisiblePlayer = false;
+            for (int i = 0; i < alives.Count; i++)
+            {
+                if (!IsPlayerStealthed(alives[i].ConnectionId))
+                {
+                    hasVisiblePlayer = true;
+                    break;
+                }
+            }
+
             // PERF 1C: one native position read; squared distances.
             var enemyPosition = enemyTransform.position;
 
@@ -107,6 +154,11 @@ namespace OmniBonk.Scripts.Enemies
             uint closestNetplayId = 0;
             foreach (var player in alives)
             {
+                if (hasVisiblePlayer && IsPlayerStealthed(player.ConnectionId))
+                {
+                    continue;
+                }
+
                 (Transform transform, Rigidbody rigidBody) target;
                 if (playerManagerService.IsRemoteConnectionId(player.ConnectionId))
                 {
@@ -195,17 +247,18 @@ namespace OmniBonk.Scripts.Enemies
             if (enemy == null) return;
 
             timer += deltaTime;
-            if (timer >= delay)
+            if (timer >= delay || IsPlayerStealthed(currentTargetNetplayId))
             {
                 if (!synchronizationService.HasNetplaySessionStarted()) return;
 
+                var wasTargetStealthed = IsPlayerStealthed(currentTargetNetplayId);
                 PickANewTarget();
                 if (currentTarget.transform == null)
                 {
                     ResetTimer();
                     return;
                 }
-                if (CanSwitch())
+                if (CanSwitch() || wasTargetStealthed)
                 {
                     enemyData.Set("targetId", currentTargetNetplayId);
                     enemy.target = currentTarget.rigidBody;

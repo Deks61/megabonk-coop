@@ -124,10 +124,9 @@ namespace OmniBonk.Patches
             var portal = __instance.currentInteractable.GetComponentInChildren<InteractablePortal>();
             if (portal != null)
             {
-                if (Plugin.Instance.IS_MANUAL_INVINCIBLE)
+                if (RewardStealthHelper.IsLocalPlayerStealthed || Plugin.Instance.IS_MANUAL_INVINCIBLE)
                 {
-                    Plugin.Instance.IS_MANUAL_INVINCIBLE = false;
-                    GameManager.Instance.player.isTeleporting = false;
+                    RewardStealthHelper.ForceClear();
                     return true;
                 }
 
@@ -140,10 +139,9 @@ namespace OmniBonk.Patches
             var finalPortal = __instance.currentInteractable.GetComponentInChildren<InteractableBossSpawnerFinal>();
             if (finalPortal != null)
             {
-                if (Plugin.Instance.IS_MANUAL_INVINCIBLE)
+                if (RewardStealthHelper.IsLocalPlayerStealthed || Plugin.Instance.IS_MANUAL_INVINCIBLE)
                 {
-                    Plugin.Instance.IS_MANUAL_INVINCIBLE = false;
-                    GameManager.Instance.player.isTeleporting = false;
+                    RewardStealthHelper.ForceClear();
                     return true;
                 }
 

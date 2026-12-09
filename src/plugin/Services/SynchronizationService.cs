@@ -904,9 +904,7 @@ namespace OmniBonk.Services
                     // OB-20: after RestoreDeath, which resets the spectator camera.
                     ReviveLocalPlayerIfDeadForNextLevel();
 
-                    CoroutineRunner.Instance.Stop(LevelUpScreenPatches.CurrentRoutine);
-                    //CoroutineRunner.Instance.Stop(EncounterUiPatches.CurrentRoutine);
-                    CoroutineRunner.Instance.Stop(ChestWindowUiPatches.CurrentRoutine);
+                    RewardStealthHelper.ForceClear();
 
                     EventManager.OnPortalOpened();
 
@@ -4591,6 +4589,8 @@ namespace OmniBonk.Services
 
         public void OnPlayerDied()
         {
+            RewardStealthHelper.ForceClear();
+
             var localPlayer = playerManagerService.GetLocalPlayer();
 
             if (localPlayer.Hp == 0)
@@ -4685,6 +4685,13 @@ namespace OmniBonk.Services
             }
             else
             {
+                var diedPlayer = playerManagerService.GetPlayer(died.PlayerId);
+                if (diedPlayer != null)
+                {
+                    diedPlayer.Hp = 0;
+                    playerManagerService.UpdatePlayer(diedPlayer);
+                }
+
                 var diedNetPlayer = playerManagerService.GetNetPlayerByNetplayId(died.PlayerId);
                 if (diedNetPlayer == null)
                 {
@@ -5513,16 +5520,33 @@ namespace OmniBonk.Services
             if (netplayer != null)
             {
                 netplayer.Respawn(Quantizer.Dequantize(respawned.Position));
+                var respawnedPlayer = playerManagerService.GetPlayer(respawned.OwnerId);
+                if (respawnedPlayer != null)
+                {
+                    respawnedPlayer.Hp = respawnedPlayer.MaxHp;
+                    playerManagerService.UpdatePlayer(respawnedPlayer);
+                }
             }
             else
             {
                 ReviveLocalPlayer(Quantizer.Dequantize(respawned.Position));
+            }
+
+            foreach (var (objId, obj) in spawnedObjectManagerService.GetAllSpawnedObjects().ToList())
+            {
+                var reviver = obj != null ? obj.GetComponent<InteractableReviver>() : null;
+                if (reviver != null && reviver.OwnerId == respawned.OwnerId)
+                {
+                    spawnedObjectManagerService.RemoveSpawnedObject(objId, obj, true);
+                }
             }
         }
 
         /// <summary>OB-20: the one local revive. <paramref name="position"/> is null at a level transition.</summary>
         private void ReviveLocalPlayer(Vector3? position)
         {
+            RewardStealthHelper.ForceClear();
+
             var player = GameManager.Instance.player;
 
             if (position.HasValue)
@@ -5540,6 +5564,8 @@ namespace OmniBonk.Services
                 logger.LogInfo($"[revive] OB-49: respawned the local player at {position.Value}.");
             }
 
+            player.isTeleporting = false;
+            Plugin.Instance.IS_MANUAL_INVINCIBLE = false;
             player.inventory.playerHealth.hp = player.inventory.playerHealth.maxHp;
 
             var localPlayer = playerManagerService.GetLocalPlayer();
@@ -5549,9 +5575,8 @@ namespace OmniBonk.Services
                 playerManagerService.UpdatePlayer(localPlayer);
             }
 
-            Plugin.Instance.CameraSwitcher.ResetToLocalPlayer();
-
             player.playerRenderer.gameObject.SetActive(true);
+            Plugin.Instance.CameraSwitcher.ResetToLocalPlayer();
         }
 
         /// <summary>OB-20: no message needed; HP reaches others via PlayerUpdate.</summary>

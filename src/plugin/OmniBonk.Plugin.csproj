@@ -58,6 +58,7 @@
 
 	<!-- Set default paths -->
 	<PropertyGroup>
+		<DefaultItemExcludes>$(DefaultItemExcludes);stripped-libs\**</DefaultItemExcludes>
 		<AssemblyPath>$(MSBuildProjectDirectory)/stripped-libs/interop</AssemblyPath>
 		<UnityLibPath>$(MSBuildProjectDirectory)/stripped-libs/unity-libs</UnityLibPath>
 	</PropertyGroup>

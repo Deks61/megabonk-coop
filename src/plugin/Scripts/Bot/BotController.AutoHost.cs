@@ -35,6 +35,7 @@ namespace OmniBonk.Scripts.Bot
         private bool loggedNoPortal;
         private bool mapChosen;
         private int mapSelectTries;
+        private bool testKilledHostOnce;
 
         private void ResetAutoHost()
         {
@@ -46,6 +47,7 @@ namespace OmniBonk.Scripts.Bot
             leavingThrough = null;
             pressedPortal = false;
             loggedNoPortal = false;
+            testKilledHostOnce = false;
         }
 
         /// <summary>Between stages: the next stage's clock starts when the host has a player again.</summary>
@@ -237,6 +239,18 @@ namespace OmniBonk.Scripts.Bot
             {
                 stageStartTime = Time.time;
                 Plugin.Log.LogInfo($"[bot] on stage {stagesAdvanced + 1}.");
+            }
+
+            if (ModConfig.TestKillHostAtSeconds.Value > 0f
+                && !testKilledHostOnce
+                && Time.time - stageStartTime >= ModConfig.TestKillHostAtSeconds.Value
+                && me.inventory?.playerHealth != null
+                && !me.IsDead())
+            {
+                testKilledHostOnce = true;
+                Plugin.Log.LogInfo("[bot] TestKillHostAtSeconds reached; killing auto-host to verify bot revive and post-revive camera.");
+                me.inventory.playerHealth.KillPlayer();
+                return;
             }
 
             var stageMinutes = ModConfig.AutoHostStageMinutes.Value;

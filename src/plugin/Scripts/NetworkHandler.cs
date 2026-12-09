@@ -322,6 +322,7 @@ namespace OmniBonk.Scripts
             // Encounter-UI statics hold destroyed components from the finished session.
             Patches.ChestWindowUiPatches.Reset();
             Patches.LevelUpScreenPatches.Reset();
+            Helpers.RewardStealthHelper.ForceClear();
             Patches.Projectiles.ProjectileBasePatches.ClearOpacityCache();
             Helpers.EncounterInputGrace.Reset();
             Services.AllocationDiagnostics.Reset();

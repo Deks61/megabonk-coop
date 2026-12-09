@@ -62,6 +62,8 @@ namespace OmniBonk.Scripts.Bot
         private Interactables.InteractableReviver coffin;
         private Vector3 coffinPosition;
         private bool pressedCoffin;
+        private float coffinPressedAtTime = -1f;
+        private float nearCoffinSince = -1f;
         private float nextCoffinLookupTime;
         private bool detoursDisabled;
 
@@ -393,6 +395,13 @@ namespace OmniBonk.Scripts.Bot
             }
 
             RefreshOwner();
+
+            // Reviving the host outranks everything but a reward window (even if dead host's avatar is gone).
+            if (TryStartRevive())
+            {
+                return;
+            }
+
             if (!OwnerPosition.HasValue)
             {
                 BotInput.Move = Vector2.zero;
@@ -408,12 +417,6 @@ namespace OmniBonk.Scripts.Bot
 
             loggedNoOwner = false;
             var owner = OwnerPosition.Value;
-
-            // Reviving the host outranks everything but a reward window.
-            if (TryStartRevive())
-            {
-                return;
-            }
 
             // Test only: walk into a burger copy (it heals on contact, so steer through, not to, it).
             if (ModConfig.TestSeekBurgers.Value)
@@ -575,7 +578,7 @@ namespace OmniBonk.Scripts.Bot
             DropTarget();
         }
 
-        /// <summary>Switches to Reviving when the host is dead and their coffin can be used.</summary>
+        /// <summary>Switches to Reviving when the host is dead and has an active coffin or revive ghost.</summary>
         private bool TryStartRevive()
         {
             var host = playerManagerService.GetHost();
@@ -584,7 +587,7 @@ namespace OmniBonk.Scripts.Bot
                 return false;
             }
 
-            nextCoffinLookupTime = Time.unscaledTime + 1f;
+            nextCoffinLookupTime = Time.unscaledTime + 0.5f;
             var found = BotTargets.FindOwnerCoffin(host.ConnectionId, spawnedObjectManagerService);
             if (found == null)
             {
@@ -594,9 +597,13 @@ namespace OmniBonk.Scripts.Bot
             detourTarget = null;
             coffin = found;
             coffinPosition = found.transform.position;
-            pressedCoffin = false;
+            pressedCoffin = !found.CanInteract();
+            coffinPressedAtTime = pressedCoffin ? Time.unscaledTime : -1f;
+            nearCoffinSince = -1f;
             State = BotState.Reviving;
-            Plugin.Log.LogInfo("[bot] owner is down, heading to their coffin.");
+            Plugin.Log.LogInfo(pressedCoffin
+                ? "[bot] owner's coffin was already used; heading to fight the revive ghost."
+                : "[bot] owner is down, heading to their coffin.");
             DropTarget();
             return true;
         }
@@ -624,32 +631,87 @@ namespace OmniBonk.Scripts.Bot
                 return;
             }
 
-            if (!pressedCoffin && coffin != null && coffin.CanInteract() && IsCurrentInteractable(coffin))
+            if (coffin == null)
             {
-                BotInput.PressInteract(coffin.GetInstanceID());
-                BotInput.Move = Vector2.zero;
-                pressedCoffin = true;
-                Plugin.Log.LogInfo("[bot] used the owner's coffin; waiting for the revive fight.");
+                EndRevive();
+                return;
             }
 
-            if (!pressedCoffin && (coffin == null || !coffin.CanInteract()))
+            if (coffin != null)
             {
-                // Someone else used it, or it is gone.
+                coffinPosition = coffin.transform.position;
+            }
+
+            var ghost = coffin.SpawnedGhost;
+            var fightingGhost = ghost != null && ghost.hp > 0;
+
+            if (!pressedCoffin && coffin.CanInteract())
+            {
+                if (IsCurrentInteractable(coffin))
+                {
+                    BotInput.PressInteract(coffin.GetInstanceID());
+                    BotInput.Move = Vector2.zero;
+                    pressedCoffin = true;
+                    coffinPressedAtTime = Time.unscaledTime;
+                    nearCoffinSince = -1f;
+                    Plugin.Log.LogInfo("[bot] used the owner's coffin; waiting for the revive fight.");
+                }
+                else
+                {
+                    var delta = coffinPosition - me.transform.position;
+                    var flatDist = new Vector2(delta.x, delta.z).magnitude;
+                    if (flatDist <= 4.0f && Mathf.Abs(delta.y) <= 6.0f)
+                    {
+                        if (nearCoffinSince < 0f)
+                        {
+                            nearCoffinSince = Time.unscaledTime;
+                        }
+                        else if (Time.unscaledTime - nearCoffinSince >= 0.5f && detect != null)
+                        {
+                            detect.currentInteractable = coffin;
+                            detect.TryInteract();
+                            if (!coffin.CanInteract())
+                            {
+                                pressedCoffin = true;
+                                coffinPressedAtTime = Time.unscaledTime;
+                                nearCoffinSince = -1f;
+                                BotInput.Move = Vector2.zero;
+                                Plugin.Log.LogInfo("[bot] directly interacted with the owner's coffin; waiting for the revive fight.");
+                            }
+                            else
+                            {
+                                nearCoffinSince = Time.unscaledTime;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        nearCoffinSince = -1f;
+                    }
+                }
+            }
+            else if (!pressedCoffin && !coffin.CanInteract())
+            {
+                // Just activated by the bot or another teammate; keep waiting/fighting for the ghost.
+                pressedCoffin = true;
+                coffinPressedAtTime = Time.unscaledTime;
+                nearCoffinSince = -1f;
+                Plugin.Log.LogInfo("[bot] coffin activated; waiting for revive ghost.");
+            }
+
+            if (pressedCoffin && ghost == null && coffinPressedAtTime >= 0f && Time.unscaledTime - coffinPressedAtTime > 5f && host.Hp > 0)
+            {
                 EndRevive();
                 return;
             }
 
             // Chase the ghost; it wanders away from the coffin.
-            var target = coffinPosition;
-            var ghost = coffin != null ? coffin.SpawnedGhost : null;
-            var fightingGhost = pressedCoffin && ghost != null && ghost.hp > 0;
-            if (fightingGhost)
-            {
-                target = ghost.transform.position;
-            }
+            var target = fightingGhost ? ghost.transform.position : coffinPosition;
 
-            // Stuck-teleport anchor during the fight: ground under the ghost (it flies through terrain).
-            var anchor = fightingGhost ? GroundUnder(target, coffinPosition) : (OwnerPosition ?? coffinPosition);
+            // Stuck-teleport anchor: always coffin or ghost ground, never dead OwnerPosition (can be underground).
+            var anchor = fightingGhost
+                ? GroundUnder(target, coffinPosition)
+                : GroundUnder(coffinPosition, coffinPosition, 5f);
             SteerTo(me, target, anchor);
         }
 
@@ -677,6 +739,8 @@ namespace OmniBonk.Scripts.Bot
 
             coffin = null;
             pressedCoffin = false;
+            coffinPressedAtTime = -1f;
+            nearCoffinSince = -1f;
             if (State == BotState.Reviving)
             {
                 State = BotState.Following;

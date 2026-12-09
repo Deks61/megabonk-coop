@@ -31,6 +31,7 @@ namespace OmniBonk.Configuration
         public static ConfigEntry<int> AutoHostPlayers { get; private set; }
         public static ConfigEntry<float> AutoHostStageMinutes { get; private set; }
         public static ConfigEntry<string> AutoHostMap { get; private set; }
+        public static ConfigEntry<float> TestKillHostAtSeconds { get; private set; }
         public static ConfigEntry<string> TestItems { get; private set; }
         public static ConfigEntry<string> TestWeapons { get; private set; }
         public static ConfigEntry<string> TestCharacter { get; private set; }
@@ -225,6 +226,13 @@ namespace OmniBonk.Configuration
                 "Developer tool. With AutoHost on, the map it picks: Forest, Desert, Hell or Graveyard " +
                 "(the game's EMap names). Desert has the fewest obstacles and puzzles for a bot. Empty " +
                 "keeps whatever map the menu has selected."
+            );
+            TestKillHostAtSeconds = config.Bind(
+                "Testing",
+                "TestKillHostAtSeconds",
+                0f,
+                "Developer tool, 0 disables. With AutoHost on, kills the auto-host once this many " +
+                "seconds into stage 1 so an automated QA run can verify bot revive and post-revive camera."
             );
 #endif
             LogFrameTiming = config.Bind(

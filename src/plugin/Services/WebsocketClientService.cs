@@ -43,6 +43,10 @@ namespace OmniBonk.Services
             }
 
             ws = new ClientWebSocket();
+            if (Uri.TryCreate(serverUrl, UriKind.Absolute, out var baseUri) && baseUri.IsLoopback)
+            {
+                ws.Options.Proxy = null;
+            }
             cts = new CancellationTokenSource();
             token = cts.Token;
 

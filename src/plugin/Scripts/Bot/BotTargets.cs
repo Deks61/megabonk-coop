@@ -189,19 +189,31 @@ namespace OmniBonk.Scripts.Bot
             || obj.GetComponent<InteractableShrineChallenge>() != null
             || obj.GetComponentInChildren<InteractableShadyGuy>() != null;
 
-        /// <summary>The host's revive coffin that can still be used, or null.</summary>
+        /// <summary>The host's revive coffin that can still be used or whose revive ghost is active, or null.</summary>
         internal static InteractableReviver FindOwnerCoffin(uint ownerId, ISpawnedObjectManagerService spawnedObjects)
         {
+            InteractableReviver usableCoffin = null;
             foreach (var (_, obj) in spawnedObjects.GetAllSpawnedObjects())
             {
                 var reviver = obj != null ? obj.GetComponent<InteractableReviver>() : null;
-                if (reviver != null && reviver.OwnerId == ownerId && reviver.CanInteract())
+                if (reviver == null || reviver.OwnerId != ownerId)
+                {
+                    continue;
+                }
+
+                var ghost = reviver.SpawnedGhost;
+                if (ghost != null && ghost.hp > 0)
                 {
                     return reviver;
                 }
+
+                if (usableCoffin == null && reviver.CanInteract())
+                {
+                    usableCoffin = reviver;
+                }
             }
 
-            return null;
+            return usableCoffin;
         }
     }
 }

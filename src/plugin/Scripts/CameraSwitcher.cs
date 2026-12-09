@@ -10,8 +10,16 @@ namespace OmniBonk.Scripts
 {
     public class CameraState
     {
-        public Vector3 position;
-        public Quaternion rotation;
+        public Vector3 cameraLocalPosition;
+        public Quaternion cameraLocalRotation;
+        public Vector3 cameraWorldPosition;
+        public Quaternion cameraWorldRotation;
+        public Vector3 rigPosition;
+        public Quaternion rigRotation;
+        public PlayerCamera.ECameraState cameraState;
+        public float currentZ;
+        public float defaultZ;
+        public bool cameraIsChildOfRig;
     }
 
     public class CameraSwitcher : MonoBehaviour
@@ -45,7 +53,9 @@ namespace OmniBonk.Scripts
         public bool IsFollowingTarget => isFollowingTarget;
 
         private IPlayerManagerService playerManager;
+        private ISynchronizationService synchronizationService;
         private bool isUIInitialized = false;
+        private Coroutine verifyReviveCameraCoroutine;
 
         private bool wasLeftClickPressed = false;
         private bool wasRightClickPressed = false;
@@ -53,6 +63,7 @@ namespace OmniBonk.Scripts
         private void Awake()
         {
             playerManager = Plugin.Services.GetService<IPlayerManagerService>();
+            synchronizationService = Plugin.Services.GetService<ISynchronizationService>();
         }
 
         private void CreateUI()
@@ -247,14 +258,6 @@ namespace OmniBonk.Scripts
 
         public void ResetToLocalPlayer()
         {
-            RestoreOriginalCamera();
-
-            var playerCam = GameManager.Instance?.playerCamera;
-            if (playerCam != null)
-            {
-                playerCam.enabled = true;
-            }
-
             isFollowingTarget = false;
             targetTransform = null;
             targetPlayerName = "";
@@ -262,7 +265,75 @@ namespace OmniBonk.Scripts
 
             lastPlayerRotation = Vector3.zero;
 
+            var hadSavedCamera = originalCameraState != null;
+            RestoreOriginalCamera();
+
+            var playerCam = GameManager.Instance?.playerCamera;
+            if (playerCam != null)
+            {
+                playerCam.enabled = true;
+                try
+                {
+                    if (GameManager.Instance?.player != null)
+                    {
+                        playerCam.MovePositionOnly();
+                    }
+                }
+                catch (System.Exception ex)
+                {
+                    Plugin.Log.LogWarning($"[revive-cam] MovePositionOnly threw during reset: {ex.Message}");
+                }
+            }
+
+            if (hadSavedCamera && GameManager.Instance?.player != null && playerCam?.camera != null)
+            {
+                var player = GameManager.Instance.player;
+                var camTrans = playerCam.camera.transform;
+                var rigTrans = playerCam.transform;
+                var sameTransform = camTrans == rigTrans;
+                var parentName = camTrans.parent != null ? camTrans.parent.name : "<none>";
+                var playerPos = player.transform.position;
+                var camWorldPos = camTrans.position;
+                var distToPlayer = Vector3.Distance(camWorldPos, playerPos);
+
+                Plugin.Log.LogInfo(
+                    $"[revive-cam] sameTransform={sameTransform}, parentName={parentName}, " +
+                    $"camLocalPos={camTrans.localPosition}, camWorldPos={camWorldPos}, rigPos={rigTrans.position}, " +
+                    $"playerPos={playerPos}, distToPlayer={distToPlayer:F2}, cameraState={playerCam.cameraState}, enabled={playerCam.enabled}.");
+
+                if (!player.IsDead() && (synchronizationService?.HasNetplaySessionStarted() ?? false))
+                {
+                    if (verifyReviveCameraCoroutine != null)
+                    {
+                        CoroutineRunner.Instance.Stop(verifyReviveCameraCoroutine);
+                    }
+                    verifyReviveCameraCoroutine = CoroutineRunner.Instance.Run(VerifyReviveCameraAfterDelay());
+                }
+            }
+
             Reset();
+        }
+
+        private System.Collections.IEnumerator VerifyReviveCameraAfterDelay()
+        {
+            yield return new WaitForSecondsRealtime(1f);
+            verifyReviveCameraCoroutine = null;
+
+            if (synchronizationService == null || !synchronizationService.HasNetplaySessionStarted())
+            {
+                yield break;
+            }
+
+            var player = GameManager.Instance?.player;
+            var playerCam = GameManager.Instance?.playerCamera;
+            if (player == null || player.IsDead() || playerCam == null || playerCam.camera == null || isFollowingTarget)
+            {
+                yield break;
+            }
+
+            var camDistToPlayer = Vector3.Distance(playerCam.camera.transform.position, player.transform.position);
+            Plugin.Log.LogInfo(
+                $"[revive-cam] 1s check: camDistToPlayer={camDistToPlayer:F2}, cameraState={playerCam.cameraState}, enabled={playerCam.enabled}.");
         }
 
         public Transform GetCurrentTarget()
@@ -442,10 +513,24 @@ namespace OmniBonk.Scripts
             var cam = GameManager.Instance?.playerCamera;
             if (cam == null || cam.camera == null) return;
 
+            var camTransform = cam.camera.transform;
+            var rigTransform = cam.transform;
+            var savedState = cam.cameraState == PlayerCamera.ECameraState.Death
+                ? PlayerCamera.ECameraState.Player3rd
+                : cam.cameraState;
+
             originalCameraState = new CameraState
             {
-                position = cam.camera.transform.position,
-                rotation = cam.camera.transform.rotation,
+                cameraLocalPosition = camTransform.localPosition,
+                cameraLocalRotation = camTransform.localRotation,
+                cameraWorldPosition = camTransform.position,
+                cameraWorldRotation = camTransform.rotation,
+                rigPosition = rigTransform.position,
+                rigRotation = rigTransform.rotation,
+                cameraState = savedState,
+                currentZ = cam.currentZ,
+                defaultZ = cam.defaultZ,
+                cameraIsChildOfRig = camTransform != rigTransform,
             };
         }
 
@@ -453,17 +538,80 @@ namespace OmniBonk.Scripts
         {
             if (originalCameraState == null) return;
 
+            var state = originalCameraState;
+            originalCameraState = null;
+
             var cam = GameManager.Instance?.playerCamera;
             if (cam == null || cam.camera == null) return;
 
-            var state = originalCameraState;
+            try
+            {
+                if (cam.deathCamera != null && cam.deathCamera.enabled)
+                {
+                    cam.HideDeathCamera();
+                }
+            }
+            catch (System.Exception ex)
+            {
+                Plugin.Log.LogWarning($"[revive-cam] HideDeathCamera threw during restore: {ex.Message}");
+            }
 
-            cam.camera.transform.position = state.position;
-            cam.camera.transform.rotation = state.rotation;
+            var targetState = state.cameraState == PlayerCamera.ECameraState.Player1st
+                ? PlayerCamera.ECameraState.Player1st
+                : PlayerCamera.ECameraState.Player3rd;
+            if (cam.cameraState != targetState)
+            {
+                try
+                {
+                    cam.SetCameraState(targetState);
+                }
+                catch (System.Exception ex)
+                {
+                    Plugin.Log.LogWarning($"[revive-cam] SetCameraState({targetState}) threw: {ex.Message}");
+                }
+            }
+
+            if (state.cameraIsChildOfRig && cam.camera.transform != cam.transform)
+            {
+                cam.camera.transform.localPosition = state.cameraLocalPosition;
+                cam.camera.transform.localRotation = state.cameraLocalRotation;
+            }
+            else if (GameManager.Instance?.player == null)
+            {
+                cam.camera.transform.position = state.cameraWorldPosition;
+                cam.camera.transform.rotation = state.cameraWorldRotation;
+            }
+
+            var player = GameManager.Instance?.player;
+            if (player != null)
+            {
+                Vector3 anchorPos;
+                try
+                {
+                    anchorPos = cam.GetPlayerHeadPosition();
+                }
+                catch
+                {
+                    anchorPos = player.transform.position + new Vector3(0f, 2f, 0f);
+                }
+
+                cam.transform.position = anchorPos;
+                if (cam.camera.transform == cam.transform)
+                {
+                    cam.transform.rotation = state.rigRotation;
+                }
+            }
+
+            if (state.defaultZ > 0f)
+            {
+                cam.currentZ = state.defaultZ;
+            }
+            else if (state.currentZ > 0f)
+            {
+                cam.currentZ = state.currentZ;
+            }
 
             cam.UpdateZoom();
-
-            originalCameraState = null;
         }
     }
 }

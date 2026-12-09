@@ -1,5 +1,7 @@
-﻿using Assets.Scripts.Inventory__Items__Pickups;
+﻿using Assets.Scripts.Actors;
+using Assets.Scripts.Inventory__Items__Pickups;
 using HarmonyLib;
+using OmniBonk.Helpers;
 using OmniBonk.Services;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -10,6 +12,35 @@ namespace OmniBonk.Patches
     {
         private static readonly ISynchronizationService synchronizationService = Plugin.Services.GetService<ISynchronizationService>();
         private static readonly IPlayerManagerService playerManagerService = Plugin.Services.GetService<IPlayerManagerService>();
+
+        [HarmonyPrefix]
+        [HarmonyPatch(nameof(PlayerHealth.CanTakeDamage))]
+        public static bool CanTakeDamage_Prefix(PlayerHealth __instance, ref bool __result)
+        {
+            if (synchronizationService.HasNetplaySessionStarted()
+                && !playerManagerService.IsRemotePlayerHealth(__instance)
+                && RewardStealthHelper.IsLocalPlayerStealthed)
+            {
+                __result = false;
+                return false;
+            }
+
+            return true;
+        }
+
+        [HarmonyPrefix]
+        [HarmonyPatch(nameof(PlayerHealth.Damage))]
+        public static bool Damage_Prefix(PlayerHealth __instance, DamageContainer dc, bool ignoreShield)
+        {
+            if (synchronizationService.HasNetplaySessionStarted()
+                && !playerManagerService.IsRemotePlayerHealth(__instance)
+                && RewardStealthHelper.IsLocalPlayerStealthed)
+            {
+                return false;
+            }
+
+            return true;
+        }
 
         [HarmonyPostfix]
         [HarmonyPatch(nameof(PlayerHealth.PlayerDied))]

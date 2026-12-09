@@ -38,6 +38,7 @@ namespace OmniBonk.Patches
                 Plugin.Instance.NetPlayersDisplayer.ResetCards();
                 Plugin.Instance.HideModal();
                 Plugin.Instance.ResetWorldSize();
+                RewardStealthHelper.ForceClear();
                 Plugin.Instance.CameraSwitcher.ResetToLocalPlayer();
                 Plugin.Instance.ClearPrefabs();
                 Plugin.Instance.RestoreDeath(false);
