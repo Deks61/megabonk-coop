@@ -7,6 +7,16 @@
 #     "Change 2 description",
 # ]
 
+[version."1.0.2"]
+changes = [
+    "Reward UIs (level-ups, chests, shrines, merchants, microwaves) no longer pause the world during co-op.",
+    "Added networked reward-UI stealth: opening a reward menu grants local invulnerability and redirects enemies to visible teammates without hiding your character model from friends.",
+    "Added authoritative host stage timer sync (1 Hz) and an anti-pause watchdog so host and clients stay in lockstep.",
+    "Bumped network Protocol.Version to 2 for reward-stealth and timer-sync messages.",
+    "Hardened Steam SDR relay routing and packet backpressure to keep connections stable.",
+    "Fixed minimap camera attachment when spectating teammates and after reviving.",
+]
+
 [version."1.0.0"]
 changes = [
     "Enjoy this initial release!",

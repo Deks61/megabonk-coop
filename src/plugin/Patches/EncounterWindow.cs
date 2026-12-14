@@ -1,12 +1,10 @@
 ﻿using Assets.Scripts.UI.InGame.Levelup;
 using Assets.Scripts.UI.InGame.Rewards;
 using Assets.Scripts.Utility;
-using Coffee.UIExtensions;
 using HarmonyLib;
 using OmniBonk.Helpers;
 using OmniBonk.Services;
 using Microsoft.Extensions.DependencyInjection;
-using UnityEngine;
 
 namespace OmniBonk.Patches
 {
@@ -33,12 +31,6 @@ namespace OmniBonk.Patches
 
             if (GameManager.Instance.player.IsDead())
             {
-                if (synchronizationService.IsSharedExperienceEnabled())
-                {
-                    MyTime.Pause();
-                    ScreenTextHelper.Show("Waiting for other player(s) choices...", new Vector2(0, -350));
-                    synchronizationService.RewardFinished();
-                }
                 return false;
             }
 
@@ -80,37 +72,28 @@ namespace OmniBonk.Patches
 
             if (GameManager.Instance.player.IsDead())
             {
-                if (synchronizationService.IsSharedExperienceEnabled())
-                {
-                    MyTime.Pause();
-                    synchronizationService.RewardFinished();
-                    ScreenTextHelper.Show("Waiting for other player(s) choices...", new Vector2(0, -350));
-                }
                 return false;
             }
 
             return true;
         }
 
-        /// <summary>No pause on a reward pop without Shared XP.</summary>
+        /// <summary>Ensure no reward pop keeps the game paused during netplay, and apply stealth for the active encounter window.</summary>
         [HarmonyPostfix]
         [HarmonyPatch(nameof(EncounterWindows.PopReward))]
-        public static void PopReward_Postfix()
+        public static void PopReward_Postfix(EncounterWindows __instance, bool __runOriginal)
         {
             if (!synchronizationService.HasNetplaySessionStarted())
             {
                 return;
             }
 
-            if (synchronizationService.IsSharedExperienceEnabled())
+            if (__runOriginal && __instance != null && __instance.encounterInProgress && !(GameManager.Instance?.player?.IsDead() ?? true))
             {
-                // Re-shown first: the last round's wait may have hidden this window (RewardFinished_Prefix).
-                UiManager.Instance.encounterWindows?.activeEncounterWindow?.gameObject.SetActive(true);
-
-                // OB-67: a solo shop is played as without Shared XP: a host pausing here would freeze everyone.
-                if (!encounterService.IsSoloShop)
+                if (__instance.activeEncounterWindow is { } activeWindow)
                 {
-                    return;
+                    activeWindow.gameObject.SetActive(true);
+                    RewardStealthHelper.Enter("ActiveEncounter", activeWindow.gameObject, activeWindow.transform);
                 }
             }
 
@@ -124,14 +107,6 @@ namespace OmniBonk.Patches
         {
             if (!synchronizationService.HasNetplaySessionStarted())
             {
-                return;
-            }
-
-            // Failsafe first: a stuck peer is paused or dead, so the early returns below would skip it.
-            if (synchronizationService.IsSharedExperienceEnabled() && encounterService.HasWaitedTooLong())
-            {
-                synchronizationService.ForceCloseEncounter(
-                    $"no release after {encounterService.WaitFailsafeSeconds:F0}s");
                 return;
             }
 
@@ -153,7 +128,7 @@ namespace OmniBonk.Patches
         }
 
 
-        /// <summary>Reports the end of a reward to the shared-experience barrier.</summary>
+        /// <summary>No blocking barrier on reward completion: each peer picks independently in real time.</summary>
         [HarmonyPrefix]
         [HarmonyPatch(nameof(EncounterWindows.RewardFinished))]
         public static bool RewardFinished_Prefix(EncounterWindows __instance)
@@ -163,50 +138,26 @@ namespace OmniBonk.Patches
                 return true;
             }
 
-            if (!synchronizationService.IsSharedExperienceEnabled())
-            {
-                return true;
-            }
-
-            // OB-67: a solo shop belongs to no round, so it reports nothing.
             if (encounterService.IsSoloShop)
             {
                 encounterService.EndSoloShop();
-                return true;
             }
 
-            var currentQueue = __instance.rewardQueue;
-            if (currentQueue.Count > 0) //Keep popping reward until queue is empty
+            ScreenTextHelper.Clear();
+            return true;
+        }
+
+        [HarmonyPostfix]
+        [HarmonyPatch(nameof(EncounterWindows.RewardFinished))]
+        public static void RewardFinished_Postfix()
+        {
+            if (!synchronizationService.HasNetplaySessionStarted())
             {
-                return true;
+                return;
             }
 
-            if (encounterService.IsClosable())
-            {
-                ScreenTextHelper.Clear();
-                encounterService.ClearClosedEncounters();
-                return true;
-            }
-
-            synchronizationService.RewardFinished();
-
-            // Reporting can release the round synchronously (re-entrant); then skip the "waiting" UI.
-            if (!encounterService.IsWaiting)
-            {
-                return false;
-            }
-
-            var ui = UiManager.Instance;
-            ui.encounterWindows?.activeEncounterWindow?.gameObject.SetActive(false);
-
-            foreach (var particles in Il2CppFindHelper.RuntimeGetComponentsInChildren<UIParticleRenderer>(ui))
-            {
-                particles.enabled = false;
-            }
-
-            ScreenTextHelper.Show("Waiting for other player(s) choices...", new Vector2(0, -350));
-
-            return false;
+            RewardStealthHelper.Exit("ActiveEncounter");
+            MyTime.Unpause();
         }
     }
 }

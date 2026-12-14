@@ -25,6 +25,10 @@ namespace OmniBonk.Services
         [return: MarshalAs(UnmanagedType.I1)]
         private static extern bool SetConnectionConfigValueInt32(IntPtr self, uint hConn, int eValue, int value);
 
+        [DllImport(SteamApi, EntryPoint = "SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueInt32", CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        private static extern bool SetGlobalConfigValueInt32(IntPtr self, int eValue, int value);
+
         [DllImport(SteamApi, EntryPoint = "SteamAPI_ISteamNetworkingUtils_GetConfigValue", CallingConvention = CallingConvention.Cdecl)]
         private static extern int GetConfigValue(
             IntPtr self,
@@ -39,6 +43,9 @@ namespace OmniBonk.Services
         internal const int ConfigSendBufferSize = 9;
         internal const int ConfigSendRateMin = 10;
         internal const int ConfigSendRateMax = 11;
+        internal const int ConfigP2PTransportIceEnable = (int)Steamworks.ESteamNetworkingConfigValue.k_ESteamNetworkingConfig_P2P_Transport_ICE_Enable;
+        internal static int IceEnableDisable => Steamworks.Constants.k_nSteamNetworkingConfig_P2P_Transport_ICE_Enable_Disable;
+        internal static int IceEnableDefault => Steamworks.Constants.k_nSteamNetworkingConfig_P2P_Transport_ICE_Enable_Default;
         internal const int ScopeGlobal = 1;
         internal const int ScopeConnection = 4;
         private const int DataTypeInt32 = 1;
@@ -114,6 +121,32 @@ namespace OmniBonk.Services
 
         /// <summary>Separate latch: a failed config call must not silence rtt, or vice versa.</summary>
         private static bool configUnavailable;
+
+        /// <summary>Never throws.</summary>
+        public static bool TrySetGlobalConfigInt32(int configValue, int value)
+        {
+            if (configUnavailable)
+            {
+                return false;
+            }
+
+            try
+            {
+                var utils = GetUtilsInterface();
+                if (utils == IntPtr.Zero)
+                {
+                    DisableConfig("the networking utils interface was null");
+                    return false;
+                }
+
+                return SetGlobalConfigValueInt32(utils, configValue, value);
+            }
+            catch (Exception ex)
+            {
+                DisableConfig($"{ex.GetType().Name}: {ex.Message}");
+                return false;
+            }
+        }
 
         /// <summary>Never throws.</summary>
         public static bool TrySetConnectionConfigInt32(uint connection, int configValue, int value)

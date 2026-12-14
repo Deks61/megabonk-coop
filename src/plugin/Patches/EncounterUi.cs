@@ -19,6 +19,8 @@ namespace OmniBonk.Patches
             }
 
             RewardStealthHelper.Enter("Encounter", __instance.gameObject, __instance.transform);
+
+            Assets.Scripts.Utility.MyTime.Unpause();
         }
 
         [HarmonyPostfix]

@@ -267,6 +267,7 @@ namespace OmniBonk.Scripts
 
             var hadSavedCamera = originalCameraState != null;
             RestoreOriginalCamera();
+            Patches.Unity.MinimapCameraPatches.RestoreToLocalPlayer();
 
             var playerCam = GameManager.Instance?.playerCamera;
             if (playerCam != null)
@@ -504,6 +505,8 @@ namespace OmniBonk.Scripts
             cameraTransform.position = finalPosition;
 
             cameraTransform.LookAt(smoothedTargetPosition);
+
+            Patches.Unity.MinimapCameraPatches.FollowSpectateTarget(targetTransform);
         }
 
         private void SaveOriginalCamera()

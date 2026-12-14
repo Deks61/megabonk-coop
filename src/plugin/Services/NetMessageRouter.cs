@@ -246,6 +246,12 @@ namespace OmniBonk.Services
                 case GoldChanged goldChanged:
                     EventManager.OnGoldChanged(goldChanged);
                     break;
+                case PlayerStealthChanged stealthChanged:
+                    EventManager.OnPlayerStealthChanged(stealthChanged);
+                    break;
+                case StageTimerSync timerSync:
+                    EventManager.OnStageTimerSync(timerSync);
+                    break;
                 default:
                     return false;
             }
@@ -401,6 +407,10 @@ namespace OmniBonk.Services
                 case GoldChanged goldChanged:
                     EventManager.OnGoldChanged(goldChanged);
                     Transport.SendToAllClientsExcept(goldChanged.OwnerId, goldChanged);
+                    break;
+                case PlayerStealthChanged stealthChanged:
+                    EventManager.OnPlayerStealthChanged(stealthChanged);
+                    Transport.SendToAllClientsExcept(stealthChanged.OwnerId, stealthChanged);
                     break;
                 default:
                     return false;

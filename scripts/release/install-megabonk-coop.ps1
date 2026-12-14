@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    One-click installer/uninstaller for Megabonk Co-op (OmniBonk 1.0.0 on BepInEx 6.0.0-be.785 IL2CPP).
+    One-click installer/uninstaller for Megabonk Co-op (OmniBonk 1.0.2 on BepInEx 6.0.0-be.785 IL2CPP).
 #>
 [CmdletBinding()]
 param(
@@ -132,7 +132,13 @@ function Ensure-PinnedFile([string] $url, [string] $expectedHash, [string] $dest
         Remove-Item $destPath -Force
     }
     Write-Log "Downloading $label from $url ..."
-    Invoke-WebRequest -Uri $url -OutFile $destPath -UseBasicParsing
+    $prevProgress = $ProgressPreference
+    $ProgressPreference = 'SilentlyContinue'
+    try {
+        Invoke-WebRequest -Uri $url -OutFile $destPath -UseBasicParsing
+    } finally {
+        $ProgressPreference = $prevProgress
+    }
     $h = (Get-FileHash $destPath -Algorithm SHA256).Hash
     if ($h -ne $expectedHash) {
         Remove-Item $destPath -Force -ErrorAction SilentlyContinue
@@ -143,7 +149,7 @@ function Ensure-PinnedFile([string] $url, [string] $expectedHash, [string] $dest
 
 # Interactive menu when invoked with no switches
 if (-not $Uninstall -and -not $Yes) {
-    Write-Host "=== Megabonk Co-op Installer (OmniBonk 1.0.0) ===" -ForegroundColor Cyan
+    Write-Host "=== Megabonk Co-op Installer (OmniBonk 1.0.2) ===" -ForegroundColor Cyan
     Write-Host "[1] Install / Update Co-op (Steam P2P)"
     Write-Host "[2] Uninstall Co-op mod"
     Write-Host "[3] Quit"
@@ -258,10 +264,10 @@ Write-Log "Installed OmniBonk Release plugin to $targetPluginDir"
 $cfgPath = Join-Path $GameDir "BepInEx\config\OmniBonk.cfg"
 Set-CfgValue $cfgPath "Network" "UseSteamTransport" $(if ($UseLan) { "false" } else { "true" })
 Set-CfgValue $cfgPath "Network" "ServerUrl" $LanServerUrl
-Set-CfgValue $cfgPath "Gameplay" "EnabledSharedExperience" "true"
+Set-CfgValue $cfgPath "Gameplay" "EnabledSharedExperience" "false"
 Set-CfgValue $cfgPath "Gameplay" "AllowSavesDuringNetplay" "false"
 Set-CfgValue $cfgPath "Updates" "ShowChangelog" "false"
-Write-Log "Configured $cfgPath (UseSteamTransport=$(if ($UseLan) { 'false' } else { 'true' }), EnabledSharedExperience=true)"
+Write-Log "Configured $cfgPath (UseSteamTransport=$(if ($UseLan) { 'false' } else { 'true' }), EnabledSharedExperience=false)"
 
 $logFile = Join-Path $GameDir "megabonk-coop-install.log"
 [System.IO.File]::WriteAllLines($logFile, $LogLines.ToArray(), $Utf8NoBom)

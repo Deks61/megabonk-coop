@@ -65,6 +65,21 @@ namespace OmniBonk.Services
         /// <summary>Peers that have introduced themselves (connected is not enough).</summary>
         private readonly Dictionary<uint, PeerIntroduction> peerIntroductions = [];
 
+        private sealed class PeerHealthState
+        {
+            public long NextPollTick;
+            public bool ShedUnreliable;
+            public long StalledSinceTick;
+            public long NextStallWarnTick;
+            public int DroppedUnreliableCount;
+            public long NextDropLogTick;
+            public long NextRetryLogTick;
+            public int SuppressedRetryLogs;
+        }
+
+        private readonly Dictionary<uint, PeerHealthState> peerHealth = [];
+        private readonly Dictionary<uint, Queue<(byte[] Payload, string Label)>> reliableRetryQueues = [];
+
         /// <summary>Derived from our SteamID; see <see cref="Common.SteamConnectionId"/>.</summary>
         private uint selfConnectionId;
 
@@ -234,9 +249,21 @@ namespace OmniBonk.Services
                 return Fail("Could not register for Steam's connection-status callback.");
             }
 
+            ApplyGlobalRelayPolicy();
+
             statusDetail = string.Empty;
             state = SteamNetTransportState.Starting;
             return true;
+        }
+
+        private static void ApplyGlobalRelayPolicy()
+        {
+            var forceRelay = ModConfig.ForceSteamRelay.Value;
+            var iceMode = forceRelay ? SteamNetNative.IceEnableDisable : SteamNetNative.IceEnableDefault;
+            var applied = SteamNetNative.TrySetGlobalConfigInt32(SteamNetNative.ConfigP2PTransportIceEnable, iceMode);
+            Plugin.Log.LogInfo(
+                $"[steam-net] P2P ICE policy set globally: {(forceRelay ? "disabled (ForceSteamRelay)" : "default (direct ICE allowed)")} " +
+                $"(applied={applied}).");
         }
 
         private bool RegisterStatusCallback()
@@ -351,17 +378,23 @@ namespace OmniBonk.Services
         private static void ApplySendRate(uint connection)
         {
             const int rate = Tunables.STEAM_SEND_RATE_BYTES_PER_SECOND;
+            const int bufferBytes = Tunables.STEAM_SEND_BUFFER_BYTES;
 
             // Max first: a min above the current max may be rejected or clamped.
             var maxSet = SteamNetNative.TrySetConnectionConfigInt32(connection, SteamNetNative.ConfigSendRateMax, rate);
             var minSet = SteamNetNative.TrySetConnectionConfigInt32(connection, SteamNetNative.ConfigSendRateMin, rate);
+            var bufSet = SteamNetNative.TrySetConnectionConfigInt32(connection, SteamNetNative.ConfigSendBufferSize, bufferBytes);
 
-            if (!maxSet || !minSet)
+            var forceRelay = ModConfig.ForceSteamRelay.Value;
+            var iceMode = forceRelay ? SteamNetNative.IceEnableDisable : SteamNetNative.IceEnableDefault;
+            SteamNetNative.TrySetConnectionConfigInt32(connection, SteamNetNative.ConfigP2PTransportIceEnable, iceMode);
+
+            if (!maxSet || !minSet || !bufSet)
             {
                 Plugin.Log.LogWarning(
-                    $"[steam-net] Steam refused the {rate} B/s send rate on connection {connection} "
-                    + $"(max {(maxSet ? "set" : "refused")}, min {(minSet ? "set" : "refused")}); "
-                    + "it keeps Steam's default.");
+                    $"[steam-net] Steam refused config on connection {connection} "
+                    + $"(max {(maxSet ? "set" : "refused")}, min {(minSet ? "set" : "refused")}, "
+                    + $"buffer {(bufSet ? "set" : "refused")}); it keeps Steam's default where refused.");
             }
         }
 
@@ -422,6 +455,8 @@ namespace OmniBonk.Services
 
             peerSteamIds.Remove(change.Connection);
             peerIntroductions.Remove(change.Connection);
+            peerHealth.Remove(change.Connection);
+            reliableRetryQueues.Remove(change.Connection);
             ForgetPeerHandle(change.Connection);
 
             if (isHost == false && change.Connection == hostConnection.m_HSteamNetConnection)
@@ -485,6 +520,9 @@ namespace OmniBonk.Services
                 return;
             }
 
+            UpdatePeerHealth();
+            DrainReliableRetryQueues();
+
             if (isHost == true)
             {
                 DrainPollGroup();
@@ -492,6 +530,109 @@ namespace OmniBonk.Services
             else if (hostConnection != HSteamNetConnection.Invalid)
             {
                 DrainConnection();
+            }
+        }
+
+        private PeerHealthState GetOrCreatePeerHealth(uint handle)
+        {
+            if (!peerHealth.TryGetValue(handle, out var health))
+            {
+                health = new PeerHealthState();
+                peerHealth[handle] = health;
+            }
+
+            return health;
+        }
+
+        private void UpdatePeerHealth()
+        {
+            var now = Environment.TickCount64;
+            foreach (var (handle, steamId) in peerSteamIds)
+            {
+                var health = GetOrCreatePeerHealth(handle);
+                if (now < health.NextPollTick)
+                {
+                    continue;
+                }
+
+                health.NextPollTick = now + 200;
+                if (!SteamNetNative.TryGetLinkStatus(handle, out var status))
+                {
+                    continue;
+                }
+
+                health.ShedUnreliable =
+                    status.PendingUnreliableBytes > Tunables.STEAM_UNRELIABLE_DROP_PENDING_BYTES
+                    || status.QueueTimeMs > Tunables.STEAM_UNRELIABLE_DROP_QUEUE_MS;
+
+                if (status.PendingReliableBytes > 0
+                    && status.OutBytesPerSec < 256f
+                    && status.SentUnackedReliableBytes == 0)
+                {
+                    if (health.StalledSinceTick == 0)
+                    {
+                        health.StalledSinceTick = now;
+                    }
+                    else if (now - health.StalledSinceTick >= 8000 && now >= health.NextStallWarnTick)
+                    {
+                        health.NextStallWarnTick = now + 5000;
+                        var stalledSec = (now - health.StalledSinceTick) / 1000.0;
+                        Plugin.Log.LogWarning(
+                            $"[steam-net] Link to {steamId} stalled for {stalledSec:F1}s " +
+                            $"(pending {status.PendingReliableBytes} B reliable, {status.PendingUnreliableBytes} B unreliable, " +
+                            $"out {status.OutBytesPerSec:F0} B/s, rtt {status.PingMs} ms).");
+                    }
+                }
+                else
+                {
+                    health.StalledSinceTick = 0;
+                }
+            }
+        }
+
+        private void DrainReliableRetryQueues()
+        {
+            if (reliableRetryQueues.Count == 0)
+            {
+                return;
+            }
+
+            foreach (var (handle, queue) in reliableRetryQueues)
+            {
+                if (queue.Count == 0)
+                {
+                    continue;
+                }
+
+                if (!peerSteamIds.ContainsKey(handle))
+                {
+                    queue.Clear();
+                    continue;
+                }
+
+                const int maxPerFrame = 64;
+                for (var i = 0; i < maxPerFrame && queue.Count > 0; i++)
+                {
+                    var item = queue.Peek();
+                    var result = TrySendDirect(handle, item.Payload, NetDelivery.ReliableOrdered);
+                    if (result == EResult.k_EResultOK)
+                    {
+                        queue.Dequeue();
+                        BandwidthDiagnostics.Record(item.Label, item.Payload.Length, 1);
+                        continue;
+                    }
+
+                    if (result == EResult.k_EResultLimitExceeded)
+                    {
+                        break;
+                    }
+
+                    Plugin.Log.LogWarning(
+                        $"[steam-net] Dropping {queue.Count} queued reliable message(s) to peer {GetPeerSteamId(handle)} " +
+                        $"due to {result} ({item.Label}).");
+                    queue.Clear();
+                    break;
+                }
             }
         }
 
@@ -942,51 +1083,153 @@ namespace OmniBonk.Services
                 LogPromotionThrottled(label, payload.Length);
             }
 
-            EResult result;
+            if (effective == NetDelivery.Unreliable)
+            {
+                var health = GetOrCreatePeerHealth(peerHandle);
+                var hasReliableBacklog = reliableRetryQueues.TryGetValue(peerHandle, out var q) && q.Count > 0;
+                if (hasReliableBacklog || health.ShedUnreliable)
+                {
+                    RecordUnreliableShed(peerHandle, health, label);
+                    return false;
+                }
+
+                var unreliableResult = TrySendDirect(peerHandle, payload, NetDelivery.Unreliable);
+                if (unreliableResult == EResult.k_EResultOK)
+                {
+                    return true;
+                }
+
+                if (unreliableResult == EResult.k_EResultLimitExceeded)
+                {
+                    health.ShedUnreliable = true;
+                    RecordUnreliableShed(peerHandle, health, label);
+                }
+                else
+                {
+                    LogSendFailureThrottled(unreliableResult, label, peerHandle, payload.Length);
+                }
+
+                return false;
+            }
+
+            // Preserve FIFO order on reliable channel if a backlog already exists for this peer.
+            if (reliableRetryQueues.TryGetValue(peerHandle, out var existingQueue) && existingQueue.Count > 0)
+            {
+                EnqueueReliableRetry(peerHandle, payload, label);
+                return false;
+            }
+
+            var result = TrySendDirect(peerHandle, payload, effective);
+            if (result == EResult.k_EResultOK)
+            {
+                return true;
+            }
+
+            if (result == EResult.k_EResultLimitExceeded)
+            {
+                EnqueueReliableRetry(peerHandle, payload, label);
+                return false;
+            }
+
+            LogSendFailureThrottled(result, label, peerHandle, payload.Length);
+            return false;
+        }
+
+        private EResult TrySendDirect(uint peerHandle, byte[] payload, NetDelivery effective)
+        {
             try
             {
                 if (payload.Length <= sendScratch.Length)
                 {
                     Buffer.BlockCopy(payload, 0, sendScratch, 0, payload.Length);
-                    result = SteamNetworkingSockets.SendMessageToConnection(
+                    return SteamNetworkingSockets.SendMessageToConnection(
                         new HSteamNetConnection(peerHandle),
                         sendScratchPin.AddrOfPinnedObject(),
                         (uint)payload.Length,
                         ToSteamFlags(effective),
                         out long _);
                 }
-                else
+
+                // Past the scratch buffer, so reliable by construction.
+                var pin = GCHandle.Alloc(payload, GCHandleType.Pinned);
+                try
                 {
-                    // Past the scratch buffer, so reliable by construction.
-                    var pin = GCHandle.Alloc(payload, GCHandleType.Pinned);
-                    try
-                    {
-                        result = SteamNetworkingSockets.SendMessageToConnection(
-                            new HSteamNetConnection(peerHandle),
-                            pin.AddrOfPinnedObject(),
-                            (uint)payload.Length,
-                            ToSteamFlags(NetDelivery.ReliableOrdered),
-                            out long _);
-                    }
-                    finally
-                    {
-                        pin.Free();
-                    }
+                    return SteamNetworkingSockets.SendMessageToConnection(
+                        new HSteamNetConnection(peerHandle),
+                        pin.AddrOfPinnedObject(),
+                        (uint)payload.Length,
+                        ToSteamFlags(NetDelivery.ReliableOrdered),
+                        out long _);
+                }
+                finally
+                {
+                    pin.Free();
                 }
             }
             catch (Exception ex)
             {
                 Disable("SendMessageToConnection", ex);
-                return false;
+                return EResult.k_EResultFail;
             }
+        }
 
-            if (result == EResult.k_EResultOK)
+        private void RecordUnreliableShed(uint peerHandle, PeerHealthState health, string label)
+        {
+            health.DroppedUnreliableCount++;
+            var now = Environment.TickCount64;
+            if (now < health.NextDropLogTick)
             {
-                return true;
+                return;
             }
 
-            LogSendFailureThrottled(result, label, peerHandle, payload.Length);
-            return false;
+            health.NextDropLogTick = now + 10000;
+            var dropped = health.DroppedUnreliableCount;
+            health.DroppedUnreliableCount = 0;
+            Plugin.Log.LogWarning(
+                $"[steam-net] Shedding unreliable traffic to {GetPeerSteamId(peerHandle)} " +
+                $"({dropped} packet(s) dropped to protect reliable channel; latest={label}).");
+        }
+
+        private void EnqueueReliableRetry(uint peerHandle, byte[] payload, string label)
+        {
+            if (!reliableRetryQueues.TryGetValue(peerHandle, out var queue))
+            {
+                queue = new Queue<(byte[] Payload, string Label)>();
+                reliableRetryQueues[peerHandle] = queue;
+            }
+
+            var health = GetOrCreatePeerHealth(peerHandle);
+            if (queue.Count >= Tunables.STEAM_MAX_RELIABLE_RETRY_QUEUE)
+            {
+                var nowFull = Environment.TickCount64;
+                if (nowFull >= health.NextRetryLogTick)
+                {
+                    health.NextRetryLogTick = nowFull + 2000;
+                    Plugin.Log.LogError(
+                        $"[steam-net] Reliable retry queue full ({queue.Count}) for {GetPeerSteamId(peerHandle)}; " +
+                        $"dropping {label} ({payload.Length} B).");
+                }
+                return;
+            }
+
+            var copy = new byte[payload.Length];
+            Buffer.BlockCopy(payload, 0, copy, 0, payload.Length);
+            queue.Enqueue((copy, label));
+
+            var now = Environment.TickCount64;
+            if (now < health.NextRetryLogTick)
+            {
+                health.SuppressedRetryLogs++;
+                return;
+            }
+
+            health.NextRetryLogTick = now + 2000;
+            var suppressed = health.SuppressedRetryLogs;
+            health.SuppressedRetryLogs = 0;
+            Plugin.Log.LogWarning(
+                $"[steam-net] Queued reliable {label} ({payload.Length} B) for retry to {GetPeerSteamId(peerHandle)} " +
+                $"(send buffer busy; queue={queue.Count})" +
+                (suppressed > 0 ? $" (+{suppressed} more in the last 2s)" : string.Empty));
         }
 
         /// <summary>Own throttle clock so it cannot hide send failures, or vice versa.</summary>
@@ -1154,6 +1397,8 @@ namespace OmniBonk.Services
             CloseRaw(handle, endReason, debugText);
             peerSteamIds.Remove(handle);
             peerHandlesByConnectionId.Remove(connectionId);
+            peerHealth.Remove(handle);
+            reliableRetryQueues.Remove(handle);
         }
 
         /// <summary>The pinned scratch buffer is deliberately kept: freeing it under an in-flight send is worse.</summary>
@@ -1181,6 +1426,8 @@ namespace OmniBonk.Services
             peerSteamIds.Clear();
             peerHandlesByConnectionId.Clear();
             peerIntroductions.Clear();
+            peerHealth.Clear();
+            reliableRetryQueues.Clear();
             selfConnectionId = 0U;
 
             try

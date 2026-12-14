@@ -95,6 +95,8 @@ namespace OmniBonk.Common.Messages
     [MemoryPackUnion(88, typeof(EnemyHitEffects))]
     [MemoryPackUnion(89, typeof(ItemVisualEffects))]
     [MemoryPackUnion(90, typeof(ShrineChargersChanged))]
+    [MemoryPackUnion(91, typeof(PlayerStealthChanged))]
+    [MemoryPackUnion(92, typeof(StageTimerSync))]
     public partial interface IGameNetworkMessage
     {
 

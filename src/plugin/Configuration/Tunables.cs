@@ -58,6 +58,18 @@ namespace OmniBonk.Configuration
         /// <summary>Both SendRateMin and Max: Steam's 256 KB/s default was too low for large swarms. <b>UNVERIFIED</b> in play.</summary>
         internal const int STEAM_SEND_RATE_BYTES_PER_SECOND = 512 * 1024;
 
+        /// <summary>Steam send buffer size per connection, bytes (raised from Steam's 512 KB default).</summary>
+        internal const int STEAM_SEND_BUFFER_BYTES = 2 * 1024 * 1024;
+
+        /// <summary>Pending unreliable bytes above which unreliable sends are shed to protect reliable control traffic.</summary>
+        internal const int STEAM_UNRELIABLE_DROP_PENDING_BYTES = 64 * 1024;
+
+        /// <summary>Steam queue time (ms) above which unreliable sends are shed.</summary>
+        internal const float STEAM_UNRELIABLE_DROP_QUEUE_MS = 150f;
+
+        /// <summary>Max queued reliable messages per peer when SendMessageToConnection returns LimitExceeded.</summary>
+        internal const int STEAM_MAX_RELIABLE_RETRY_QUEUE = 512;
+
         #endregion
 
         #region Distance throttling
@@ -80,6 +92,15 @@ namespace OmniBonk.Configuration
 
         /// <summary>Readiness re-report attempts. Lowering this turns hiccups into hangs.</summary>
         internal const int READY_RETRY_ATTEMPTS = 15;
+
+        /// <summary>Host stage timer broadcast cadence, seconds (Unreliable).</summary>
+        internal const float STAGE_TIMER_SYNC_INTERVAL_SECONDS = 1.0f;
+
+        /// <summary>Client drift threshold before snapping local MyTime timers, seconds.</summary>
+        internal const float STAGE_TIMER_DRIFT_THRESHOLD_SECONDS = 0.5f;
+
+        /// <summary>Maximum half-RTT compensation applied to incoming StageTimerSync packets, seconds.</summary>
+        internal const float STAGE_TIMER_MAX_HALF_RTT_SECONDS = 0.25f;
 
         #endregion
 

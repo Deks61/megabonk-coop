@@ -48,6 +48,7 @@ namespace OmniBonk.Scripts
         private IPlayerStatsSyncService playerStatsSyncService;
         private IEnemyManagerService enemyManagerService;
         private IDesyncDetectorService desyncDetectorService;
+        private IReadinessService readinessService;
 
         /// <summary>OB-1. Polled at 2 Hz rather than hooked: stat changes come through too many paths.</summary>
         private const float statsCheckInterval = 0.5f;
@@ -92,6 +93,7 @@ namespace OmniBonk.Scripts
             udpClientService = Plugin.Services.GetRequiredService<IUdpClientService>();
             stateBroadcastService = Plugin.Services.GetRequiredService<IStateBroadcastService>();
             synchronizationService = Plugin.Services.GetRequiredService<ISynchronizationService>();
+            readinessService = Plugin.Services.GetRequiredService<IReadinessService>();
 
             // Some callers still read IsHost from the LiteNetLib service.
             udpClientService.UpdateMode(isHost);
@@ -110,9 +112,7 @@ namespace OmniBonk.Scripts
             {
                 if (udpClientService == null || stateBroadcastService == null || synchronizationService == null) return;
 
-                if (hasFoundMatch == null) return;
-
-                if (!hasFoundMatch.HasValue && !hasFoundMatch.Value || synchronizationService.IsLoadingNextLevel()) return;
+                if (hasFoundMatch != true || synchronizationService.IsLoadingNextLevel()) return;
 
                 udpClientService.Poll();
 
@@ -124,6 +124,11 @@ namespace OmniBonk.Scripts
                 }
 
                 if (GameManager.Instance == null || GameManager.Instance.player == null || GameManager.Instance.player.inventory == null) return;
+
+                netTransport ??= Plugin.Services.GetRequiredService<INetTransport>();
+                readinessService ??= Plugin.Services.GetService<IReadinessService>();
+                StageTimerSyncService.EnforceUnpaused(synchronizationService);
+                StageTimerSyncService.TickHostBroadcast(Time.unscaledDeltaTime, isHost, synchronizationService, readinessService, netTransport);
 
                 Services.AllocationDiagnostics.Sample(ModConfig.LogAllocationRate.Value);
 
@@ -166,7 +171,6 @@ namespace OmniBonk.Scripts
                             $"[pause] OB-13 diagnostic disabled for this session: {ex.Message}");
                     }
                 }
-                netTransport ??= Plugin.Services.GetRequiredService<INetTransport>();
                 Services.BandwidthDiagnostics.Sample(
                     ModConfig.LogBandwidth.Value, netTransport, playerManagerService);
 
@@ -322,7 +326,11 @@ namespace OmniBonk.Scripts
             // Encounter-UI statics hold destroyed components from the finished session.
             Patches.ChestWindowUiPatches.Reset();
             Patches.LevelUpScreenPatches.Reset();
-            Helpers.RewardStealthHelper.ForceClear();
+            Patches.SpawnPlayerPortalPatches.Reset();
+            Patches.Unity.MinimapCameraPatches.Reset();
+            StageTimerSyncService.Reset();
+            Helpers.RewardStealthHelper.ForceClear(notifyPeers: false);
+            Helpers.RewardStealthHelper.ClearAllRemoteStealth();
             Patches.Projectiles.ProjectileBasePatches.ClearOpacityCache();
             Helpers.EncounterInputGrace.Reset();
             Services.AllocationDiagnostics.Reset();
@@ -411,6 +419,7 @@ namespace OmniBonk.Scripts
                 udpClientService = Plugin.Services.GetRequiredService<IUdpClientService>();
                 stateBroadcastService = Plugin.Services.GetRequiredService<IStateBroadcastService>();
                 synchronizationService = Plugin.Services.GetRequiredService<ISynchronizationService>();
+                readinessService = Plugin.Services.GetRequiredService<IReadinessService>();
                 if (Plugin.Instance.Mode.Mode == Common.Models.NetworkModeType.Random)
                 {
                     isHost = synchronizationService.IsServerMode() ?? false;

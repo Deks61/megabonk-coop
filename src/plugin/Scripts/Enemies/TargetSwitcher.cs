@@ -34,6 +34,8 @@ namespace OmniBonk.Scripts.Enemies
             enemy = targetEnemy;
             enemyData = DynamicData.For(enemy);
             enemyTransform = targetEnemy.transform;
+            currentTarget = (null, null);
+            currentTargetNetplayId = 0;
             ResetTimer();
 
             // PERF 1A: also registered here in case Il2CppInterop never fires OnEnable (unverified). Idempotent.
@@ -46,6 +48,12 @@ namespace OmniBonk.Scripts.Enemies
             else
             {
                 PickANewTarget();
+            }
+
+            if (currentTarget.rigidBody != null)
+            {
+                enemyData.Set("targetId", currentTargetNetplayId);
+                enemy.target = currentTarget.rigidBody;
             }
 
             return currentTargetNetplayId;
@@ -62,9 +70,13 @@ namespace OmniBonk.Scripts.Enemies
         }
 
         private bool IsPlayerStealthed(uint connectionId)
-            => RewardStealthHelper.IsLocalPlayerStealthed
-               && playerManagerService != null
-               && playerManagerService.IsLocalConnectionId(connectionId);
+            => RewardStealthHelper.IsPlayerStealthed(connectionId, playerManagerService);
+
+        internal void SyncTarget(uint newTargetId, Rigidbody newTargetRb)
+        {
+            currentTargetNetplayId = newTargetId;
+            currentTarget = (newTargetRb != null ? newTargetRb.transform : null, newTargetRb);
+        }
 
         private void PickANewTarget()
         {
@@ -247,7 +259,24 @@ namespace OmniBonk.Scripts.Enemies
             if (enemy == null) return;
 
             timer += deltaTime;
-            if (timer >= delay || IsPlayerStealthed(currentTargetNetplayId))
+            bool forceStealthRetarget = false;
+            if (IsPlayerStealthed(currentTargetNetplayId))
+            {
+                var recordedTargetId = enemyData?.Get<uint?>("targetId");
+                if (recordedTargetId.HasValue && recordedTargetId.Value != currentTargetNetplayId)
+                {
+                    currentTargetNetplayId = recordedTargetId.Value;
+                    if (enemy.target != null)
+                    {
+                        currentTarget = (enemy.target.transform, enemy.target);
+                    }
+                }
+
+                forceStealthRetarget = IsPlayerStealthed(currentTargetNetplayId)
+                    && RewardStealthHelper.HasAnyVisibleAlivePlayer(playerManagerService);
+            }
+
+            if (timer >= delay || forceStealthRetarget)
             {
                 if (!synchronizationService.HasNetplaySessionStarted()) return;
 

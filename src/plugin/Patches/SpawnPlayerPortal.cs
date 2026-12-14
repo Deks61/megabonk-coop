@@ -20,6 +20,9 @@ namespace OmniBonk.Patches
         private static int dotCount = 0;
         public static Coroutine WaitForLobbyCoroutine;
 
+        /// <summary>True only while peers synchronize at a stage-transition portal.</summary>
+        internal static bool IsWaitingForStageReady { get; private set; }
+
         [HarmonyPrefix]
         [HarmonyPatch(nameof(SpawnPlayerPortal.StartPortal))]
         public static void StartPortal_Prefix()
@@ -30,6 +33,7 @@ namespace OmniBonk.Patches
             }
 
             // Not gated on IsLobbyReady(): stale on a client, and this is the only path raising GameEvent.Ready (else the host hangs).
+            IsWaitingForStageReady = true;
             MyTime.Pause();
 
             if (WaitForLobbyCoroutine == null)
@@ -61,34 +65,95 @@ namespace OmniBonk.Patches
             dotAnimTimer = 0f;
             dotCount = 0;
 
-            synchronizationService.TransitionToState(GameEvent.Ready);
-
-            while (!synchronizationService.IsLobbyReady())
+            bool completedSession = false;
+            try
             {
-                dotAnimTimer += Time.unscaledDeltaTime;
-                if (dotAnimTimer >= 1f)
+                synchronizationService.TransitionToState(GameEvent.Ready);
+
+                const float maxWaitSeconds = 30f;
+                float startRealtime = Time.realtimeSinceStartup;
+
+                while (!synchronizationService.IsLobbyReady())
                 {
-                    dotAnimTimer = 0f;
-                    dotCount = (dotCount + 1) % 4;
-                    string dots = new string('.', dotCount);
-                    synchronizeText.text = $"Waiting for other players {dots}";
+                    if (!synchronizationService.HasNetplaySessionInitialized())
+                    {
+                        Plugin.Log.LogInfo("[readiness] Netplay session ended while waiting for stage ready; aborting pause.");
+                        yield break;
+                    }
+
+                    if (Time.realtimeSinceStartup - startRealtime >= maxWaitSeconds)
+                    {
+                        Plugin.Log.LogWarning($"[readiness] Stage-ready wait timed out after {maxWaitSeconds:F0}s; unpausing locally.");
+                        break;
+                    }
+
+                    dotAnimTimer += Time.unscaledDeltaTime;
+                    if (dotAnimTimer >= 1f)
+                    {
+                        dotAnimTimer = 0f;
+                        dotCount = (dotCount + 1) % 4;
+                        string dots = new string('.', dotCount);
+                        synchronizeText.text = $"Waiting for other players {dots}";
+                    }
+
+                    Plugin.Log.LogInfo("Lobby not ready yet, waiting...");
+
+                    yield return new WaitForSecondsRealtime(0.17f);
                 }
 
-                Plugin.Log.LogInfo("Lobby not ready yet, waiting...");
-
-                yield return new WaitForSeconds(0.17f);
+                if (synchronizationService.HasNetplaySessionInitialized())
+                {
+                    completedSession = true;
+                }
+            }
+            finally
+            {
+                IsWaitingForStageReady = false;
+                if (synchronizeText != null)
+                {
+                    synchronizeText.enabled = false;
+                }
+                WaitForLobbyCoroutine = null;
+                MyTime.Unpause();
             }
 
-            Plugin.Log.LogInfo("Lobby is ready, starting the game");
+            if (completedSession)
+            {
+                Plugin.Log.LogInfo("Lobby is ready, starting the game");
 
-            synchronizationService.TransitionToState(GameEvent.Start);
-            var seed = playerManagerService.GetSeed();
-            MyRandom.random = new Il2CppSystem.Random(seed);
+                synchronizationService.TransitionToState(GameEvent.Start);
+                var seed = playerManagerService.GetSeed();
+                MyRandom.random = new Il2CppSystem.Random(seed);
+            }
+        }
 
-            synchronizeText.enabled = false;
-            WaitForLobbyCoroutine = null;
+        internal static void Reset()
+        {
+            if (WaitForLobbyCoroutine != null)
+            {
+                try
+                {
+                    CoroutineRunner.Instance.Stop(WaitForLobbyCoroutine);
+                }
+                catch
+                {
+                    // CoroutineRunner may be torn down during quit.
+                }
+                WaitForLobbyCoroutine = null;
+            }
 
-            MyTime.Unpause();
+            IsWaitingForStageReady = false;
+            if (synchronizeText != null)
+            {
+                try
+                {
+                    synchronizeText.enabled = false;
+                }
+                catch
+                {
+                    synchronizeText = null;
+                }
+            }
         }
     }
 }

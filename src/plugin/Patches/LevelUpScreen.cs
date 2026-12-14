@@ -19,11 +19,7 @@ namespace OmniBonk.Patches
                 return;
             }
 
-            var canInput = GameManager.Instance?.player?.playerInput?.CanInput() ?? false;
-            if (!synchronizationService.IsSharedExperienceEnabled() && canInput)
-            {
-                MyTime.Unpause();
-            }
+            MyTime.Unpause();
 
             var windowObj = __instance.window != null ? __instance.window : __instance.gameObject;
             RewardStealthHelper.Enter("Levelup", windowObj, __instance.transform);
@@ -48,7 +44,7 @@ namespace OmniBonk.Patches
 
         internal static void Reset()
         {
-            RewardStealthHelper.ForceClear();
+            RewardStealthHelper.ForceClear(notifyPeers: false);
         }
     }
 }

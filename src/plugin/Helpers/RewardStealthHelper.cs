@@ -1,6 +1,7 @@
 using Assets.Scripts.Actors.Player;
 using Microsoft.Extensions.DependencyInjection;
 using OmniBonk.Common.Messages;
+using OmniBonk.Common.Messages.GameNetworkMessages;
 using OmniBonk.Services;
 using System;
 using System.Collections;
@@ -24,6 +25,8 @@ namespace OmniBonk.Helpers
         private static readonly Dictionary<string, GameObject> trackedWindowObjects = [];
         private static readonly List<Renderer> hiddenRenderers = [];
         private static readonly List<string> staleKeysBuffer = [];
+        private static readonly HashSet<uint> remoteStealthedPlayers = [];
+        private static readonly object remoteStealthLock = new();
 
         private static bool isStealthed;
         private static bool inGracePeriod;
@@ -36,6 +39,78 @@ namespace OmniBonk.Helpers
         private static INetTransport NetTransport => Plugin.Services?.GetService<INetTransport>();
 
         internal static bool IsLocalPlayerStealthed => isStealthed;
+
+        internal static bool IsPlayerStealthed(uint connectionId, IPlayerManagerService pm)
+        {
+            if (isStealthed && pm != null && pm.IsLocalConnectionId(connectionId))
+            {
+                return true;
+            }
+
+            lock (remoteStealthLock)
+            {
+                return remoteStealthedPlayers.Contains(connectionId);
+            }
+        }
+
+        internal static bool HasAnyVisibleAlivePlayer(IPlayerManagerService pm)
+        {
+            if (pm == null)
+            {
+                return false;
+            }
+
+            foreach (var p in pm.GetAllPlayersAliveNonAlloc())
+            {
+                if (!IsPlayerStealthed(p.ConnectionId, pm))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        internal static void SetRemotePlayerStealth(uint connectionId, bool stealthed)
+        {
+            if (PlayerManager?.IsLocalConnectionId(connectionId) == true)
+            {
+                return;
+            }
+
+            lock (remoteStealthLock)
+            {
+                if (stealthed)
+                {
+                    remoteStealthedPlayers.Add(connectionId);
+                }
+                else
+                {
+                    remoteStealthedPlayers.Remove(connectionId);
+                }
+            }
+
+            if (SyncService?.IsServerMode() == true && stealthed)
+            {
+                RetargetEnemiesAwayFromPlayer(connectionId);
+            }
+        }
+
+        internal static void ClearRemotePlayerStealth(uint connectionId)
+        {
+            lock (remoteStealthLock)
+            {
+                remoteStealthedPlayers.Remove(connectionId);
+            }
+        }
+
+        internal static void ClearAllRemoteStealth()
+        {
+            lock (remoteStealthLock)
+            {
+                remoteStealthedPlayers.Clear();
+            }
+        }
 
         internal static void Enter(string key, GameObject windowObject, Transform uiParentForText)
         {
@@ -91,7 +166,7 @@ namespace OmniBonk.Helpers
             StartGraceExit();
         }
 
-        internal static void ForceClear()
+        internal static void ForceClear(bool notifyPeers = true)
         {
             if (activeCoroutine != null)
             {
@@ -111,7 +186,7 @@ namespace OmniBonk.Helpers
             trackedWindowObjects.Clear();
 
             var wasStealthed = isStealthed;
-            RestoreVisibilityAndVulnerability();
+            RestoreVisibilityAndVulnerability(notifyPeers);
             if (wasStealthed)
             {
                 Plugin.Log.LogInfo("[stealth] Local player stealth force-cleared.");
@@ -120,6 +195,7 @@ namespace OmniBonk.Helpers
 
         private static void ApplyStealth(MyPlayer player, string key)
         {
+            var transitioned = !isStealthed;
             isStealthed = true;
             Plugin.Instance.IS_MANUAL_INVINCIBLE = true;
             player.isTeleporting = true;
@@ -135,9 +211,14 @@ namespace OmniBonk.Helpers
                 // Ignore HUD helper errors if UI isn't initialized yet.
             }
 
-            if (SyncService?.IsServerMode() == true)
+            if (transitioned)
             {
-                RetargetEnemiesAwayFromLocalPlayer();
+                NotifyLocalStealthChanged(true);
+            }
+
+            if (SyncService?.IsServerMode() == true && PlayerManager?.GetLocalPlayer() is { } localPlayer)
+            {
+                RetargetEnemiesAwayFromPlayer(localPlayer.ConnectionId);
             }
 
             Plugin.Log.LogInfo($"[stealth] Local player became invisible ({key}).");
@@ -190,7 +271,7 @@ namespace OmniBonk.Helpers
             hiddenRenderers.Clear();
         }
 
-        private static void RetargetEnemiesAwayFromLocalPlayer()
+        private static void RetargetEnemiesAwayFromPlayer(uint stealthedPlayerId)
         {
             try
             {
@@ -202,15 +283,8 @@ namespace OmniBonk.Helpers
                     return;
                 }
 
-                var localPlayer = pm.GetLocalPlayer();
-                if (localPlayer == null)
-                {
-                    return;
-                }
-
-                var localId = localPlayer.ConnectionId;
                 var candidates = pm.GetAllPlayersAlive()
-                    .Where(p => p.ConnectionId != localId)
+                    .Where(p => p.ConnectionId != stealthedPlayerId && !IsPlayerStealthed(p.ConnectionId, pm))
                     .Select(p => p.ConnectionId)
                     .ToList();
 
@@ -219,7 +293,7 @@ namespace OmniBonk.Helpers
                     return;
                 }
 
-                var updated = em.ReTargetEnemies(localId, candidates);
+                var updated = em.ReTargetEnemies(stealthedPlayerId, candidates);
                 var updatedList = updated as IList<(uint, uint)> ?? updated.ToList();
                 if (updatedList.Count == 0)
                 {
@@ -339,8 +413,9 @@ namespace OmniBonk.Helpers
             }
         }
 
-        private static void RestoreVisibilityAndVulnerability()
+        private static void RestoreVisibilityAndVulnerability(bool notifyPeers = true)
         {
+            var wasStealthed = isStealthed;
             RestorePlayerRenderers();
 
             isStealthed = false;
@@ -366,6 +441,49 @@ namespace OmniBonk.Helpers
             }
 
             HideStatusText();
+
+            if (wasStealthed && notifyPeers)
+            {
+                NotifyLocalStealthChanged(false);
+            }
+        }
+
+        private static void NotifyLocalStealthChanged(bool stealthed)
+        {
+            var sync = SyncService;
+            if (sync == null || !sync.HasNetplaySessionStarted() || sync.IsLoadingNextLevel())
+            {
+                return;
+            }
+
+            var localPlayer = PlayerManager?.GetLocalPlayer();
+            var transport = NetTransport;
+            if (localPlayer == null || transport == null)
+            {
+                return;
+            }
+
+            var msg = new PlayerStealthChanged
+            {
+                OwnerId = localPlayer.ConnectionId,
+                IsStealthed = stealthed
+            };
+
+            try
+            {
+                if (sync.IsServerMode() == true)
+                {
+                    transport.SendToAllClients(msg, NetDelivery.ReliableOrdered);
+                }
+                else
+                {
+                    transport.SendToHost(msg, NetDelivery.ReliableOrdered);
+                }
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogWarning($"[stealth] Failed to send PlayerStealthChanged ({stealthed}): {ex.Message}");
+            }
         }
 
         private static void UpdateStatusText(string text, Color color, Transform uiParentForText)

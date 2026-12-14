@@ -203,16 +203,21 @@ namespace OmniBonk.Services
 
         public uint? GetRandomPlayerAliveConnectionId()
         {
-            var alivePlayers = players.Where(p => p.Value.Hp > 0).ToList();
+            var alivePlayers = players.Where(p => p.Value.Hp > 0).Select(p => p.Value).ToList();
 
             if (alivePlayers.Count == 0)
             {
                 logger.LogWarning("No alive players available to select.");
                 return null;
             }
-            var randomIndex = UnityEngine.Random.Range(0, alivePlayers.Count);
-            var randomPlayer = alivePlayers.ElementAt(randomIndex).Value;
-            return randomPlayer.ConnectionId;
+
+            var visibleAlive = alivePlayers
+                .Where(p => !RewardStealthHelper.IsPlayerStealthed(p.ConnectionId, this))
+                .ToList();
+
+            var pool = visibleAlive.Count > 0 ? visibleAlive : alivePlayers;
+            var randomIndex = UnityEngine.Random.Range(0, pool.Count);
+            return pool[randomIndex].ConnectionId;
         }
 
         public IEnumerable<(uint, Rigidbody)> GetConnectionIdsAndRigidBodies()
@@ -291,6 +296,8 @@ namespace OmniBonk.Services
 
         public void RemovePlayer(uint connectionId)
         {
+            RewardStealthHelper.ClearRemotePlayerStealth(connectionId);
+
             if (!players.Remove(connectionId, out var removed))
             {
                 logger.LogWarning("Attempted to remove a player that does not exist.");
@@ -800,6 +807,7 @@ namespace OmniBonk.Services
 
         public void ResetForNextLevel()
         {
+            RewardStealthHelper.ClearAllRemoteStealth();
             players.Values.ToList().ForEach(p =>
             {
                 p.IsReady = false;
@@ -870,6 +878,7 @@ namespace OmniBonk.Services
 
         public void Reset()
         {
+            RewardStealthHelper.ClearAllRemoteStealth();
             players.Clear();
 
             // FIX P1-7: guard per item, so one throw cannot leak the rest.

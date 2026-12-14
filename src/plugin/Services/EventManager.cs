@@ -89,6 +89,8 @@ namespace OmniBonk.Services
         private static event Action<LobbyRoster> LobbyRosterEvents;
         private static event Action<ProtocolHello> ProtocolHelloEvents;
         private static event Action<GoldChanged> GoldChangedEvents;
+        private static event Action<PlayerStealthChanged> PlayerStealthChangedEvents;
+        private static event Action<StageTimerSync> StageTimerSyncEvents;
 
         public static void OnSpawnedObject(SpawnedObject spawnedObject)
         {
@@ -1124,6 +1126,32 @@ namespace OmniBonk.Services
             MainThreadDispatcher.Enqueue(() =>
             {
                 GoldChangedEvents?.Invoke(goldChanged);
+            });
+        }
+
+        public static void SubscribePlayerStealthChangedEvents(Action<PlayerStealthChanged> action)
+        {
+            PlayerStealthChangedEvents += action;
+        }
+
+        public static void OnPlayerStealthChanged(PlayerStealthChanged playerStealthChanged)
+        {
+            MainThreadDispatcher.Enqueue(() =>
+            {
+                PlayerStealthChangedEvents?.Invoke(playerStealthChanged);
+            });
+        }
+
+        public static void SubscribeStageTimerSyncEvents(Action<StageTimerSync> action)
+        {
+            StageTimerSyncEvents += action;
+        }
+
+        public static void OnStageTimerSync(StageTimerSync stageTimerSync)
+        {
+            MainThreadDispatcher.Enqueue(() =>
+            {
+                StageTimerSyncEvents?.Invoke(stageTimerSync);
             });
         }
     }

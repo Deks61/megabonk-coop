@@ -98,6 +98,8 @@ namespace OmniBonk.Patches
 
             RewardStealthHelper.Enter("Chest", __instance.gameObject, __instance.transform);
 
+            MyTime.Unpause();
+
             if (synchronizationService.IsSharedExperienceEnabled())
             {
                 return;
@@ -112,7 +114,7 @@ namespace OmniBonk.Patches
             __instance.b_open = null;
         }
 
-        /// <summary>Keeps stealth and unpauses after opening a chest when not in shared experience.</summary>
+        /// <summary>Keeps stealth and unpauses after opening a chest in netplay.</summary>
         [HarmonyPostfix]
         [HarmonyPatch(nameof(ChestWindowUi.OpeningFinished))]
         public static void OpeningFinished_Postfix(ChestWindowUi __instance)
@@ -123,16 +125,6 @@ namespace OmniBonk.Patches
             }
 
             RewardStealthHelper.Enter("Chest", __instance.gameObject, __instance.transform);
-
-            if (synchronizationService.IsSharedExperienceEnabled())
-            {
-                return;
-            }
-
-            if (!(GameManager.Instance?.player?.playerInput?.CanInput() ?? false))
-            {
-                return;
-            }
 
             MyTime.Unpause();
         }
@@ -158,7 +150,7 @@ namespace OmniBonk.Patches
         /// <summary>Clears session statics; a kept <c>openButton</c> would be destroyed next session (#93).</summary>
         internal static void Reset()
         {
-            RewardStealthHelper.ForceClear();
+            RewardStealthHelper.ForceClear(notifyPeers: false);
             openButton = null;
             itemCallbacksWereSet = null;
             reportedStrandedItemCallbacks = false;

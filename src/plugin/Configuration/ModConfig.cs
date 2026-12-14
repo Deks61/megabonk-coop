@@ -49,6 +49,7 @@ namespace OmniBonk.Configuration
         public static ConfigEntry<bool> SteamLobbySelfTest { get; private set; }
         public static ConfigEntry<bool> SteamNetSelfTest { get; private set; }
         public static ConfigEntry<bool> UseSteamTransport { get; private set; }
+        public static ConfigEntry<bool> ForceSteamRelay { get; private set; }
         public static ConfigEntry<bool> LogUnityStackTraces { get; private set; }
         public static ConfigEntry<bool> LogUnityMessageStackTraces { get; private set; }
 
@@ -316,6 +317,14 @@ namespace OmniBonk.Configuration
                 "changed, your config file already has the old value and keeps it: set it to true " +
                 "by hand, on both machines."
             );
+            ForceSteamRelay = config.Bind(
+                "Network",
+                "ForceSteamRelay",
+                true,
+                "Force Steam P2P connections through Valve's Steam Datagram Relay (SDR) instead of " +
+                "direct ICE P2P. Prevents mid-game direct-UDP stalls behind NAT, VPN, or ISP DPI " +
+                "without needing Porthole/port forwarding. Set to false to allow direct LAN/ICE."
+            );
             LogUnityStackTraces = config.Bind(
                 "Diagnostics",
                 "LogUnityStackTraces",
@@ -356,7 +365,7 @@ namespace OmniBonk.Configuration
                 "Gameplay",
                 "EnabledSharedExperience",
                 false,
-                "Shared Experience: same XP for everyone, and the game pauses while anyone has a reward window open. Off for separate XP and no pause. Only the host's setting counts: it applies to everyone in the session."
+                "Shared Experience: same XP and rewards for everyone without pausing other players (each player is protected while picking). Off for separate XP and rewards. Only the host's setting counts: it applies to everyone in the session."
             );
             NoProjectileCap = config.Bind(
                 "Lobby",

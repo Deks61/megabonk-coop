@@ -330,6 +330,8 @@ namespace OmniBonk.Services
             EventManager.SubscribeFlaskExplodedEvents(Patches.Projectiles.ProjectilePoisonFlaskPatches.OnReceivedFlaskExploded);
             EventManager.SubscribeEnemyHitEffectsEvents(WeaponHitSparks.OnReceived);
             EventManager.SubscribeItemVisualEffectsEvents(ItemVisualSync.OnReceived);
+            EventManager.SubscribePlayerStealthChangedEvents(OnReceivedPlayerStealthChanged);
+            EventManager.SubscribeStageTimerSyncEvents(StageTimerSyncService.OnReceivedStageTimerSync);
 
             cancellationToken = cancellationTokenSource.Token;
             this.udpClientService = udpClientService;
@@ -879,6 +881,11 @@ namespace OmniBonk.Services
 
                     StartGame();
 
+                    if (IsServerMode() == true)
+                    {
+                        StageTimerSyncService.SendImmediateSnapshot(this, readinessService, udpClientService);
+                    }
+
                     if (IsServerMode() == false)
                     {
                         CoroutineRunner.Instance.Stop(newObjectToSpawnRoutine);
@@ -904,7 +911,11 @@ namespace OmniBonk.Services
                     // OB-20: after RestoreDeath, which resets the spectator camera.
                     ReviveLocalPlayerIfDeadForNextLevel();
 
-                    RewardStealthHelper.ForceClear();
+                    RewardStealthHelper.ForceClear(notifyPeers: false);
+                    RewardStealthHelper.ClearAllRemoteStealth();
+                    StageTimerSyncService.Reset();
+                    Patches.Unity.MinimapCameraPatches.Reset();
+                    Patches.SpawnPlayerPortalPatches.Reset();
 
                     EventManager.OnPortalOpened();
 
@@ -3360,20 +3371,15 @@ namespace OmniBonk.Services
                             if (microwave.hasItem && !used.IsMicrowaveAndHaveItem)
                             {
                                 microwave.Interact();
-                                MyTime.Pause();
-                                RewardFinished();
-                                ScreenTextHelper.Show("Waiting for other player(s) choices in Microwave...", new Vector2(0, -350));
                                 break;
                             }
 
-                            // Opt out where Interact() would refuse, so the barrier still releases. CanInteract() skips gold (CONFIRMED).
+                            // Opt out where Interact() would refuse. CanInteract() skips gold (CONFIRMED).
                             if (!microwave.hasItem && (GameManager.Instance.player.IsDead()
                                                        || !microwave.CanInteract()
                                                        || !MicrowaveHelper.CanStartCooking(microwave)))
                             {
-                                MyTime.Pause();
-                                RewardFinished();
-                                ScreenTextHelper.Show("Waiting for other player(s) choices in Microwave...", new Vector2(0, -350));
+                                break;
                             }
                             else
                             {
@@ -3385,13 +3391,7 @@ namespace OmniBonk.Services
                         var shrineBalance = interactableObj.GetComponentInChildren<InteractableShrineBalance>();
                         if (shrineBalance != null)
                         {
-                            if (GameManager.Instance.player.IsDead())
-                            {
-                                MyTime.Pause();
-                                RewardFinished();
-                                ScreenTextHelper.Show("Waiting for other player(s) choices in Balance Shrine...", new Vector2(0, -350));
-                            }
-                            else
+                            if (!GameManager.Instance.player.IsDead())
                             {
                                 shrineBalance.Interact();
                             }
@@ -3401,13 +3401,7 @@ namespace OmniBonk.Services
                         var moai = interactableObj.GetComponentInChildren<InteractableShrineMoai>();
                         if (moai != null)
                         {
-                            if (GameManager.Instance.player.IsDead())
-                            {
-                                MyTime.Pause();
-                                RewardFinished();
-                                ScreenTextHelper.Show("Waiting for other player(s) choices in Moai Shrine...", new Vector2(0, -350));
-                            }
-                            else
+                            if (!GameManager.Instance.player.IsDead())
                             {
                                 moai.Interact();
                             }
@@ -3417,19 +3411,7 @@ namespace OmniBonk.Services
                         var chest = interactableObj.GetComponent<InteractableChest>();
                         if (chest != null)
                         {
-                            if (GameManager.Instance.player.IsDead() || !chest.CanAfford())
-                            {
-                                // OB-65: a skipped chest opens no round anywhere, so there is nothing to wait for.
-                                if (lobbySettingsService.SkipsChestAnimation())
-                                {
-                                    break;
-                                }
-
-                                MyTime.Pause();
-                                RewardFinished();
-                                ScreenTextHelper.Show("Waiting for other player(s) choices in Chest...", new Vector2(0, -350));
-                            }
-                            else
+                            if (!GameManager.Instance.player.IsDead() && chest.CanAfford())
                             {
                                 chest.Interact();
                             }
@@ -3439,13 +3421,7 @@ namespace OmniBonk.Services
                         var shadyGuy = interactableObj.GetComponentInChildren<InteractableShadyGuy>();
                         if (shadyGuy != null)
                         {
-                            if (GameManager.Instance.player.IsDead())
-                            {
-                                MyTime.Pause();
-                                RewardFinished();
-                                ScreenTextHelper.Show("Waiting for other player(s) choices with Shady Guy...", new Vector2(0, -350));
-                            }
-                            else
+                            if (!GameManager.Instance.player.IsDead())
                             {
                                 shadyGuy.Interact();
                             }
@@ -4618,7 +4594,7 @@ namespace OmniBonk.Services
             {
                 udpClientService.SendToAllClients(diedMessage, NetDelivery.ReliableOrdered);
 
-                var allPlayersAliveIdWithout = playerManagerService.GetAllPlayersAlive().Where(p => p.ConnectionId != playerId).Select(p => p.ConnectionId).ToList();
+                var allPlayersAliveIdWithout = GetRetargetCandidatePlayerIds(playerId);
                 var updated = enemyManagerService.ReTargetEnemies(playerId, allPlayersAliveIdWithout);
 
                 // FIX 5/6: apply locally too; see OnReceivedPlayerDisconnected.
@@ -4636,8 +4612,44 @@ namespace OmniBonk.Services
             }
         }
 
+        private void OnReceivedPlayerStealthChanged(PlayerStealthChanged msg)
+        {
+            if (msg == null)
+            {
+                return;
+            }
+
+            RewardStealthHelper.SetRemotePlayerStealth(msg.OwnerId, msg.IsStealthed);
+        }
+
+        private List<uint> GetRetargetCandidatePlayerIds(uint excludedConnectionId)
+        {
+            var aliveTeammates = playerManagerService.GetAllPlayersAlive()
+                .Where(p => p.ConnectionId != excludedConnectionId)
+                .ToList();
+
+            var visibleAliveTeammates = aliveTeammates
+                .Where(p => !RewardStealthHelper.IsPlayerStealthed(p.ConnectionId, playerManagerService))
+                .Select(p => p.ConnectionId)
+                .ToList();
+
+            if (visibleAliveTeammates.Count > 0)
+            {
+                return visibleAliveTeammates;
+            }
+
+            return aliveTeammates.Select(p => p.ConnectionId).ToList();
+        }
+
         private void OnReceivedPlayerDied(PlayerDied died)
         {
+            if (died == null)
+            {
+                return;
+            }
+
+            RewardStealthHelper.ClearRemotePlayerStealth(died.PlayerId);
+
             var isServer = IsServerMode() ?? false;
             if (isServer)
             {
@@ -4667,7 +4679,7 @@ namespace OmniBonk.Services
                 udpClientService.SendToAllClients(diedMessage, NetDelivery.ReliableOrdered);
 
 
-                var allPlayersAliveIdWithout = playerManagerService.GetAllPlayersAlive().Where(p => p.ConnectionId != died.PlayerId).Select(p => p.ConnectionId).ToList();
+                var allPlayersAliveIdWithout = GetRetargetCandidatePlayerIds(died.PlayerId);
                 var updated = enemyManagerService.ReTargetEnemies(died.PlayerId, allPlayersAliveIdWithout);
 
                 // FIX 5/6: apply locally too — see OnReceivedPlayerDisconnected.
@@ -4981,7 +4993,7 @@ namespace OmniBonk.Services
                 ReleaseBarrier();
             }
 
-            var allPlayersAliveIdWithout = playerManagerService.GetAllPlayersAlive().Where(p => p.ConnectionId != disconnectedConnectionId).Select(p => p.ConnectionId).ToList();
+            var allPlayersAliveIdWithout = GetRetargetCandidatePlayerIds(disconnectedConnectionId);
             var updated = enemyManagerService.ReTargetEnemies(disconnectedConnectionId, allPlayersAliveIdWithout);
 
             // FIX 5/6 (P2-1): apply locally too; the host never receives its own broadcast.
@@ -5545,7 +5557,7 @@ namespace OmniBonk.Services
         /// <summary>OB-20: the one local revive. <paramref name="position"/> is null at a level transition.</summary>
         private void ReviveLocalPlayer(Vector3? position)
         {
-            RewardStealthHelper.ForceClear();
+            RewardStealthHelper.ForceClear(notifyPeers: position.HasValue);
 
             var player = GameManager.Instance.player;
 
@@ -5577,6 +5589,7 @@ namespace OmniBonk.Services
 
             player.playerRenderer.gameObject.SetActive(true);
             Plugin.Instance.CameraSwitcher.ResetToLocalPlayer();
+            Patches.Unity.MinimapCameraPatches.RestoreToLocalPlayer();
         }
 
         /// <summary>OB-20: no message needed; HP reaches others via PlayerUpdate.</summary>

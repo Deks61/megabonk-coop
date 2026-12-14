@@ -216,6 +216,11 @@ namespace OmniBonk.Services
                     {
                         DynamicData.For(enemy).Set("targetId", newTargetId);
                         enemy.target = playerRigidbody;
+                        var switcher = enemy.GetComponent<TargetSwitcher>();
+                        if (switcher != null)
+                        {
+                            switcher.SyncTarget(newTargetId, playerRigidbody);
+                        }
                     }
                 }
                 else

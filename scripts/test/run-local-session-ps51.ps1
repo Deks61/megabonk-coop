@@ -253,7 +253,7 @@ finally {
         if (Test-Path $err) { Copy-Item $err (Join-Path $OutDir "$($copy.Name).ErrorLog.log") -Force }
     }
 
-    $pattern = '\[bot\]|\[revive|\[stealth\]|\[item-fx\]|\[rocket\]|\[report\]|\[endless\]|\[desync\]|\[log-capture\]|\[readiness\]|\[barrier\]|Lobby is ready|Exception|\[Error|\[Fatal'
+    $pattern = '\[bot\]|\[revive|\[stealth\]|\[item-fx\]|\[rocket\]|\[report\]|\[endless\]|\[desync\]|\[log-capture\]|\[readiness\]|\[barrier\]|\[timer-sync\]|\[pause\]|protocol|Lobby is ready|Exception|\[Error|\[Fatal'
     $summary = New-Object 'System.Collections.Generic.List[string]'
     foreach ($copy in Get-Copies) {
         $summary.Add("=== $($copy.Name)")

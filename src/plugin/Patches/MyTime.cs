@@ -10,7 +10,7 @@ namespace OmniBonk.Patches
     {
         private static readonly ISynchronizationService synchronizationService = Plugin.Services.GetService<ISynchronizationService>();
 
-        /// <summary>No pause during netplay without shared experience.</summary>
+        /// <summary>No pause during active netplay gameplay, regardless of Shared XP.</summary>
         [HarmonyPrefix]
         [HarmonyPatch(nameof(MyTime.Pause))]
         public static bool Pause_Postfix()
@@ -20,7 +20,7 @@ namespace OmniBonk.Patches
                 return true;
             }
 
-            if (synchronizationService.IsSharedExperienceEnabled())
+            if (SpawnPlayerPortalPatches.IsWaitingForStageReady)
             {
                 return true;
             }
