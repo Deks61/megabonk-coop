@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 
 namespace OmniBonk.Services
 {
@@ -51,6 +52,8 @@ namespace OmniBonk.Services
         void RequestStart();
 
         void SubscribeToLobbyMessages();
+
+        VersionMismatchInfo ConsumeLastVersionMismatch();
     }
 
     internal class LobbyViewService(
@@ -63,7 +66,7 @@ namespace OmniBonk.Services
         // Readiness stays on messages, not Steam member data: ends choosing separately lost ready presses.
 
         public bool CanInvite =>
-            IsLocalPlayerHost && steamLobbyService.State == SteamLobbyState.InLobby;
+            steamLobbyService.State == SteamLobbyState.InLobby;
 
         public void InviteFriends()
         {
@@ -164,13 +167,41 @@ namespace OmniBonk.Services
 
         private long firstHelloSentTicks;
         private long lastHelloSentTicks;
+        private VersionMismatchInfo pendingVersionMismatch;
 
         private Common.Messages.GameNetworkMessages.ProtocolHello OwnHello(uint connectionId) => new()
         {
             ConnectionId = connectionId,
             ProtocolVersion = Common.Protocol.Version,
             ModVersion = MyPluginInfo.PLUGIN_VERSION,
+            GameVersion = Plugin.GameVersion ?? string.Empty,
         };
+
+        private static bool IsProtocolCompatible(Common.Messages.GameNetworkMessages.ProtocolHello hello) =>
+            hello != null && Common.Protocol.IsCompatible(hello.ProtocolVersion.ToString());
+
+        private static bool IsGameVersionCompatible(Common.Messages.GameNetworkMessages.ProtocolHello hello)
+        {
+            if (hello == null)
+            {
+                return false;
+            }
+
+            var localGame = Plugin.GameVersion ?? string.Empty;
+            var remoteGame = hello.GameVersion ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(localGame) || string.IsNullOrWhiteSpace(remoteGame))
+            {
+                return true;
+            }
+
+            return string.Equals(localGame.Trim(), remoteGame.Trim(), StringComparison.OrdinalIgnoreCase);
+        }
+
+        public VersionMismatchInfo ConsumeLastVersionMismatch()
+        {
+            var localMismatch = Interlocked.Exchange(ref pendingVersionMismatch, null);
+            return localMismatch ?? steamLobbyService.ConsumeLastVersionMismatch();
+        }
 
         /// <summary>Resends until answered: the host may not have registered us yet.</summary>
         private void SendProtocolHelloIfDue(uint? localId)
@@ -202,7 +233,7 @@ namespace OmniBonk.Services
 
             if (now - firstHelloSentTicks >= ProtocolHelloGraceMs)
             {
-                ReportIncompatible(host?.ConnectionId ?? 0u, host?.Name ?? "The host", null);
+                ReportIncompatible(host?.ConnectionId ?? 0u, host?.Name ?? "The host", null, isHost: false);
             }
         }
 
@@ -223,7 +254,7 @@ namespace OmniBonk.Services
             // A client reports under the host's id from its own roster, matching the silent case.
             var reportId = isHost ? hello.ConnectionId : playerManagerService.GetHost()?.ConnectionId ?? 0u;
 
-            if (Common.Protocol.IsCompatible(hello.ProtocolVersion.ToString()))
+            if (IsProtocolCompatible(hello) && IsGameVersionCompatible(hello))
             {
                 if (reportedIncompatible.TryRemove(reportId, out _))
                 {
@@ -234,20 +265,43 @@ namespace OmniBonk.Services
             }
 
             var name = playerManagerService.GetPlayer(reportId)?.Name ?? (isHost ? "A player" : "The host");
-            ReportIncompatible(reportId, name, hello);
+            ReportIncompatible(reportId, name, hello, isHost);
         }
 
-        private void ReportIncompatible(uint connectionId, string name, Common.Messages.GameNetworkMessages.ProtocolHello hello)
+        private void ReportIncompatible(uint connectionId, string name, Common.Messages.GameNetworkMessages.ProtocolHello hello, bool isHost)
         {
             if (!reportedIncompatible.TryAdd(connectionId, true))
             {
                 return;
             }
 
-            var theirs = hello == null ? "an older mod build (no answer)" : $"version {hello.ModVersion}, protocol {hello.ProtocolVersion}";
+            var theirs = hello == null
+                ? "an older mod build (no answer)"
+                : $"version {hello.ModVersion}, protocol {hello.ProtocolVersion}, game {hello.GameVersion}";
             Plugin.Log.LogWarning(
                 $"[protocol] {name} ({connectionId}) is on {theirs}; this build is {MyPluginInfo.PLUGIN_VERSION}, " +
-                $"protocol {Common.Protocol.Version}. The run cannot start until everyone has the same version.");
+                $"protocol {Common.Protocol.Version}, game {Plugin.GameVersion}. The run cannot start until everyone matches.");
+
+            if (!isHost)
+            {
+                var modMismatch = hello == null || !IsProtocolCompatible(hello);
+                var gameMismatch = hello != null && !IsGameVersionCompatible(hello);
+                var hostMod = hello == null
+                    ? "< 1.1.0 (нет ответа)"
+                    : (string.IsNullOrWhiteSpace(hello.ModVersion) ? $"protocol {hello.ProtocolVersion}" : hello.ModVersion);
+                var hostGame = hello == null || string.IsNullOrWhiteSpace(hello.GameVersion)
+                    ? "неизвестно"
+                    : hello.GameVersion;
+
+                pendingVersionMismatch = new VersionMismatchInfo(
+                    hasModVersionMismatch: modMismatch,
+                    hasGameVersionMismatch: gameMismatch,
+                    localModVersion: MyPluginInfo.PLUGIN_VERSION,
+                    hostModVersion: hostMod,
+                    localGameVersion: Plugin.GameVersion ?? string.Empty,
+                    hostGameVersion: hostGame,
+                    rejoinCode: LobbyCode);
+            }
 
             Plugin.StartNotification(
                 ("OmniBonk", "VersionMismatch"),
@@ -263,7 +317,7 @@ namespace OmniBonk.Services
 
             if (hello != null)
             {
-                return !Common.Protocol.IsCompatible(hello.ProtocolVersion.ToString());
+                return !IsProtocolCompatible(hello) || !IsGameVersionCompatible(hello);
             }
 
             // A client times the host from its first hello, not from the roster.
@@ -277,7 +331,7 @@ namespace OmniBonk.Services
                 return false;
             }
 
-            ReportIncompatible(connectionId, playerManagerService.GetPlayer(connectionId)?.Name ?? "A player", null);
+            ReportIncompatible(connectionId, playerManagerService.GetPlayer(connectionId)?.Name ?? "A player", null, isHost);
             return true;
         }
 
@@ -286,7 +340,8 @@ namespace OmniBonk.Services
             playerManagerService.GetAllPlayersExceptLocal()
                 .Where(p => !p.IsHost)
                 .All(p => helloByConnectionId.TryGetValue(p.ConnectionId, out var hello)
-                          && Common.Protocol.IsCompatible(hello.ProtocolVersion.ToString()));
+                          && IsProtocolCompatible(hello)
+                          && IsGameVersionCompatible(hello));
 
         public bool IsInLobby =>
             Plugin.Instance?.Mode != null
@@ -436,6 +491,7 @@ namespace OmniBonk.Services
             hostHello = null;
             firstSeenTicksByConnectionId.Clear();
             reportedIncompatible.Clear();
+            pendingVersionMismatch = null;
             firstHelloSentTicks = 0;
             lastHelloSentTicks = 0;
         }

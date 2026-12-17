@@ -27,6 +27,7 @@ namespace OmniBonk.Services
         public bool IsHost { get; internal set; }
         public bool HasSelected { get; set; }
         public int Latency { get; set; }
+        public string ReconnectToken { get; set; } = string.Empty;
 
         public PeerIntroduction(string name, uint connectionId, bool isHost, bool hasSelected = false)
         {
@@ -55,6 +56,7 @@ namespace OmniBonk.Services
         public bool HasHandledHost();
         public void ResetHandledHost();
         public void RemovePeer(uint clientConnectionId);
+        public void CheckHostEmptyLobbyExit(string lastPlayerName);
     }
     internal class UdpClientService(
             IPlayerManagerService playerManagerService,
@@ -219,13 +221,15 @@ namespace OmniBonk.Services
                 else
                 {
                     Plugin.Log.LogInfo($"Client: Connected to host");
+                    var token = Plugin.Services?.GetService<IPlayerStasisService>()?.LocalReconnectToken ?? string.Empty;
                     IGameNetworkMessage introduced = new Introduced
                     {
                         ConnectionId = selfConnectionId.Value,
                         Name = Configuration.ModConfig.PlayerName.Value,
                         IsHost =
                             Plugin.Instance.Mode.Mode == NetworkModeType.Random && isHost.HasValue && isHost.Value
-                            || Plugin.Instance.Mode.Mode == NetworkModeType.Friendlies && Plugin.Instance.Mode.Role == Role.Host
+                            || Plugin.Instance.Mode.Mode == NetworkModeType.Friendlies && Plugin.Instance.Mode.Role == Role.Host,
+                        ReconnectToken = token
                     };
 
                     // Explicit: the default ReliableSequenced is wrong for a one-shot handshake.
@@ -418,32 +422,52 @@ namespace OmniBonk.Services
             }
             else
             {
-                if (gamePeers.IsEmpty && (Plugin.Instance.Mode.Mode == NetworkModeType.Random || Plugin.Instance.Mode.Mode == NetworkModeType.Friendlies && GameManager.Instance?.player != null))
+                var sync = Plugin.Services?.GetService<ISynchronizationService>();
+                var stasisEnabled = Plugin.Services?.GetService<IPlayerStasisService>()?.IsStasisEnabled ?? true;
+                var handledAsStasis = false;
+                if (stasisEnabled && isHost.HasValue && isHost.Value && sync != null && (sync.HasNetplaySessionStarted() || sync.IsLoadingNextLevel()))
                 {
-                    Plugin.Log.LogInfo($"All players disconnected, returning to main menu. : is host : {isHost.Value}");
-
-                    Plugin.StartNotification(
-                        ("OmniBonk", "AllPlayerDisconnected"),
-                        ("OmniBonk", "AllPlayerDisconnected_Description"),
-                        [introInfo.Name],
-                        AudioManager.Instance.uiAbort,
-                        item: EItem.BobDead
-                    );
-                    Plugin.GoToMainMenu();
+                    sync.OnPeerEnteredStasis($"conn:{introInfo.ConnectionId}", introInfo.ConnectionId, introInfo.Name);
+                    handledAsStasis = true;
                 }
-                else
+
+                if (!handledAsStasis && isHost.HasValue && isHost.Value)
                 {
-                    if (isHost.HasValue && isHost.Value)
+                    IGameNetworkMessage disconnectedPlayer = new PlayerDisconnected
                     {
-                        IGameNetworkMessage disconnectedPlayer = new PlayerDisconnected
-                        {
-                            ConnectionId = introInfo.ConnectionId
-                        };
+                        ConnectionId = introInfo.ConnectionId
+                    };
 
-                        EventManager.OnPlayerDisconnected(disconnectedPlayer as PlayerDisconnected);
-                        SendToAllClients(disconnectedPlayer, NetDelivery.ReliableOrdered);
-                    }
+                    EventManager.OnPlayerDisconnected(disconnectedPlayer as PlayerDisconnected);
+                    SendToAllClients(disconnectedPlayer, NetDelivery.ReliableOrdered);
                 }
+
+                CheckHostEmptyLobbyExit(introInfo.Name);
+            }
+        }
+
+        public void CheckHostEmptyLobbyExit(string lastPlayerName)
+        {
+            if (isHost != true)
+            {
+                return;
+            }
+
+            var hasStasis = Plugin.Services?.GetService<IPlayerStasisService>()?.HasActiveStasisPlayers() ?? false;
+            if (gamePeers.IsEmpty
+                && !hasStasis
+                && (Plugin.Instance.Mode.Mode == NetworkModeType.Random || Plugin.Instance.Mode.Mode == NetworkModeType.Friendlies && GameManager.Instance?.player != null))
+            {
+                Plugin.Log.LogInfo($"All players disconnected, returning to main menu. : is host : {isHost.Value}");
+
+                Plugin.StartNotification(
+                    ("OmniBonk", "AllPlayerDisconnected"),
+                    ("OmniBonk", "AllPlayerDisconnected_Description"),
+                    [string.IsNullOrWhiteSpace(lastPlayerName) ? "Player" : lastPlayerName],
+                    AudioManager.Instance.uiAbort,
+                    item: EItem.BobDead
+                );
+                Plugin.GoToMainMenu();
             }
         }
 

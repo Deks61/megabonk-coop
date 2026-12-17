@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Linq;
+using Microsoft.Extensions.DependencyInjection;
 using UnityEngine;
 
 namespace OmniBonk.Services
@@ -82,7 +83,9 @@ namespace OmniBonk.Services
 
         public bool IsClosable()
         {
-            var allPlayerCount = playerManagerService.GetAllPlayers().Count();
+            var stasisService = Plugin.Services?.GetService<IPlayerStasisService>();
+            var allPlayerCount = playerManagerService.GetAllPlayers()
+                .Count(p => stasisService == null || !stasisService.IsInStasis(p.ConnectionId));
             return closedEncounterPerPlayer.Count >= allPlayerCount || forceClose;
         }
 

@@ -21,8 +21,10 @@ namespace OmniBonk.Scripts.Interactables
         private ISynchronizationService synchronizationService;
         private IPlayerManagerService playerManagerService;
         private IEnemyManagerService enemyManagerService;
+        private ITeamRunStatsTrackerService teamRunStatsTrackerService;
         private uint reviverId;
         private uint ownerId;
+        private uint? activatorConnectionId;
 
         /// <summary>Read by the test bot.</summary>
         internal uint OwnerId => ownerId;
@@ -36,6 +38,12 @@ namespace OmniBonk.Scripts.Interactables
             synchronizationService = Plugin.Services.GetService<ISynchronizationService>();
             playerManagerService = Plugin.Services.GetService<IPlayerManagerService>();
             enemyManagerService = Plugin.Services.GetService<IEnemyManagerService>();
+            teamRunStatsTrackerService = Plugin.Services.GetService<ITeamRunStatsTrackerService>();
+        }
+
+        public void SetActivator(uint connectionId)
+        {
+            activatorConnectionId = connectionId;
         }
 
         public void SetSpawnedEnemy(Enemy enemy)
@@ -110,6 +118,11 @@ namespace OmniBonk.Scripts.Interactables
             var isServer = synchronizationService.IsServerMode() ?? false;
             if (isServer)
             {
+                if (activatorConnectionId.HasValue)
+                {
+                    teamRunStatsTrackerService?.RecordRevive(activatorConnectionId.Value);
+                }
+
                 var respawnPosition = this.gameObject.transform.position + new Vector3(0, 2f, 0);
                 synchronizationService.OnRespawn(ownerId, respawnPosition);
             }
@@ -148,6 +161,10 @@ namespace OmniBonk.Scripts.Interactables
         {
             if (hasInteracted) return false;
             hasInteracted = true;
+            if (!activatorConnectionId.HasValue)
+            {
+                activatorConnectionId = playerManagerService?.GetLocalPlayer()?.ConnectionId;
+            }
             Plugin.Log.LogInfo($"[revive] OB-53: coffin for {ownerId} used; revive fight starting.");
 
             this.gameObject.GetComponent<Collider>().enabled = false;

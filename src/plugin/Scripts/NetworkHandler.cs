@@ -49,6 +49,8 @@ namespace OmniBonk.Scripts
         private IEnemyManagerService enemyManagerService;
         private IDesyncDetectorService desyncDetectorService;
         private IReadinessService readinessService;
+        private ITeamPauseService teamPauseService;
+        private IPlayerStasisService playerStasisService;
 
         /// <summary>OB-1. Polled at 2 Hz rather than hooked: stat changes come through too many paths.</summary>
         private const float statsCheckInterval = 0.5f;
@@ -82,6 +84,7 @@ namespace OmniBonk.Scripts
         private void OnPortalOpened()
         {
             isGameStarted = false;
+            Plugin.Services?.GetService<IDiscordRichPresenceService>()?.RefreshFromMainThread();
         }
 
         /// <summary>Steam-transport counterpart of <see cref="OnMatchFound"/>; the role comes from lobby ownership.</summary>
@@ -99,11 +102,14 @@ namespace OmniBonk.Scripts
             udpClientService.UpdateMode(isHost);
 
             Plugin.Log.LogInfo($"[steam-session] Netplay loops started as {(isHost ? "HOST" : "CLIENT")}.");
+            MainThreadDispatcher.Enqueue(() =>
+                Plugin.Services?.GetService<IDiscordRichPresenceService>()?.RefreshFromMainThread());
         }
 
         private void OnGameStarted()
         {
             isGameStarted = true;
+            Plugin.Services?.GetService<IDiscordRichPresenceService>()?.RefreshFromMainThread();
         }
 
         public void Update()
@@ -123,10 +129,17 @@ namespace OmniBonk.Scripts
                     steamNetTransport?.Poll();
                 }
 
+                playerStasisService ??= Plugin.Services.GetService<IPlayerStasisService>();
+                playerStasisService?.Tick(
+                    Time.unscaledDeltaTime,
+                    record => synchronizationService?.OnStasisPlayerExpired(record));
+
                 if (GameManager.Instance == null || GameManager.Instance.player == null || GameManager.Instance.player.inventory == null) return;
 
                 netTransport ??= Plugin.Services.GetRequiredService<INetTransport>();
                 readinessService ??= Plugin.Services.GetService<IReadinessService>();
+                teamPauseService ??= Plugin.Services.GetService<ITeamPauseService>();
+                teamPauseService?.Tick();
                 StageTimerSyncService.EnforceUnpaused(synchronizationService);
                 StageTimerSyncService.TickHostBroadcast(Time.unscaledDeltaTime, isHost, synchronizationService, readinessService, netTransport);
 
@@ -336,6 +349,12 @@ namespace OmniBonk.Scripts
             Services.AllocationDiagnostics.Reset();
             Services.BandwidthDiagnostics.Reset();
             Services.EncounterPauseDiagnostics.Reset();
+            Plugin.Instance?.WorldPingController?.ResetPings();
+            Plugin.Services?.GetService<ITeamRunStatsTrackerService>()?.Reset();
+            Plugin.Services?.GetService<ITeamPauseService>()?.Reset();
+            Plugin.Services?.GetService<IPlayerStasisService>()?.Reset();
+            MainThreadDispatcher.Enqueue(() =>
+                Plugin.Services?.GetService<IDiscordRichPresenceService>()?.RefreshFromMainThread());
 
             try
             {
@@ -429,6 +448,9 @@ namespace OmniBonk.Scripts
                     isHost = Plugin.Instance.Mode.Role == Common.Models.Role.Host;
                     udpClientService.UpdateMode(isHost);
                 }
+
+                MainThreadDispatcher.Enqueue(() =>
+                    Plugin.Services?.GetService<IDiscordRichPresenceService>()?.RefreshFromMainThread());
             }
             else
             {

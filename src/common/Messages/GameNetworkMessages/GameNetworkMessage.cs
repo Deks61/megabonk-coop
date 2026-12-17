@@ -97,6 +97,13 @@ namespace OmniBonk.Common.Messages
     [MemoryPackUnion(90, typeof(ShrineChargersChanged))]
     [MemoryPackUnion(91, typeof(PlayerStealthChanged))]
     [MemoryPackUnion(92, typeof(StageTimerSync))]
+    [MemoryPackUnion(93, typeof(WorldPingPlaced))]
+    [MemoryPackUnion(94, typeof(TeamRunSummaryBroadcast))]
+    [MemoryPackUnion(95, typeof(QuickRestartRequested))]
+    [MemoryPackUnion(96, typeof(TeamPauseStateChanged))]
+    [MemoryPackUnion(97, typeof(PlayerProgressCheckpoint))]
+    [MemoryPackUnion(98, typeof(PlayerEnteredStasis))]
+    [MemoryPackUnion(99, typeof(PlayerRejoinedFromStasis))]
     public partial interface IGameNetworkMessage
     {
 

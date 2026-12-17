@@ -31,6 +31,17 @@ namespace OmniBonk.Services
                 return;
             }
 
+            var teamPauseService = Plugin.Services?.GetService<ITeamPauseService>();
+            if (teamPauseService?.IsTeamPaused == true)
+            {
+                if (!MyTime.paused || Time.timeScale > 0.001f)
+                {
+                    MyTime.Pause();
+                    Time.timeScale = 0f;
+                }
+                return;
+            }
+
             if (MyTime.paused)
             {
                 MyTime.Unpause();
@@ -76,7 +87,8 @@ namespace OmniBonk.Services
                 || sync == null
                 || !sync.HasNetplaySessionStarted()
                 || sync.IsLoadingNextLevel()
-                || transport == null)
+                || transport == null
+                || (Plugin.Services?.GetService<ITeamPauseService>()?.IsTeamPaused ?? false))
             {
                 return;
             }
@@ -103,6 +115,37 @@ namespace OmniBonk.Services
             {
                 broadcastAccumulator = 0f;
                 SendSnapshot(readiness, transport);
+            }
+        }
+
+        internal static void SendSnapshotToClient(
+            uint connectionId,
+            IReadinessService readiness,
+            INetTransport transport)
+        {
+            if (transport == null || connectionId == 0)
+            {
+                return;
+            }
+
+            var msg = new StageTimerSync
+            {
+                StageRoundId = readiness?.RoundId ?? 0u,
+                StageTimer = MyTime.stageTimer,
+                RunTimer = MyTime.runTimer,
+                FinalSwarmTimer = MyTime.finalSwarmTimer,
+                DifficultyTimer = MyTime.difficultyTimer,
+                CryptTimer = MyTime.cryptTimer,
+                IsDungeonTimerStarted = GameManager.Instance != null && GameManager.Instance.isDungeonTimerStarted
+            };
+
+            try
+            {
+                transport.SendToClient(connectionId, msg);
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogWarning($"[timer-sync] Failed to send StageTimerSync to {connectionId}: {ex.Message}");
             }
         }
 

@@ -56,6 +56,8 @@ namespace OmniBonk.Services
         /// <summary><paramref name="endReason"/> from <c>SteamNetEndReason</c>.</summary>
         void Disconnect(uint connectionId, int endReason, string debugText);
 
+        void CheckHostEmptyLobbyExit(string lastPlayerName);
+
         void Shutdown();
 
         /// <summary>Peer handle and SteamID; the connection id is not known yet.</summary>

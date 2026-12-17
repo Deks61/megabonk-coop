@@ -1,4 +1,7 @@
-﻿using OmniBonk.Configuration;
+﻿using Assets.Scripts.Managers;
+using OmniBonk.Configuration;
+using OmniBonk.Helpers;
+using OmniBonk.Scripts.Modal;
 using OmniBonk.Services;
 using Microsoft.Extensions.DependencyInjection;
 using UnityEngine;
@@ -17,6 +20,8 @@ namespace OmniBonk.Scripts
         private const float GiveUpAfterSeconds = 30f;
 
         private const float DiagnosticIntervalSeconds = 10f;
+        private const float PendingJoinPollIntervalSeconds = 0.5f;
+        private const float DiscordRefreshIntervalSeconds = 1.0f;
 
         private ISteamService steamService;
         private ISteamLobbyService steamLobbyService;
@@ -27,10 +32,15 @@ namespace OmniBonk.Scripts
         private SteamLobbyPresenceService steamLobbyPresenceService;
         private SteamInviteService steamInviteService;
         private SteamPersonaService steamPersonaService;
+        private ISynchronizationService synchronizationService;
+        private INetplaySessionService netplaySessionService;
+        private IDiscordRichPresenceService discordRichPresenceService;
 
         private float pollAccumulator;
         private float lobbyPollAccumulator;
         private float diagnosticAccumulator;
+        private float pendingJoinPollAccumulator;
+        private float discordRefreshAccumulator;
         private float waitedForSteam;
 
         private bool settled;
@@ -49,6 +59,10 @@ namespace OmniBonk.Scripts
             steamLobbyPresenceService = Plugin.Services.GetService<SteamLobbyPresenceService>();
             steamInviteService = Plugin.Services.GetService<SteamInviteService>();
             steamPersonaService = Plugin.Services.GetService<SteamPersonaService>();
+            synchronizationService = Plugin.Services.GetService<ISynchronizationService>();
+            netplaySessionService = Plugin.Services.GetService<INetplaySessionService>();
+            discordRichPresenceService = Plugin.Services.GetService<IDiscordRichPresenceService>();
+            Plugin.RefreshGameVersion();
         }
 
         public void Update()
@@ -67,6 +81,15 @@ namespace OmniBonk.Scripts
             }
 
             var delta = Time.unscaledDeltaTime;
+
+            PollPendingJoin(delta);
+
+            discordRefreshAccumulator += delta;
+            if (discordRefreshAccumulator >= DiscordRefreshIntervalSeconds)
+            {
+                discordRefreshAccumulator = 0f;
+                discordRichPresenceService?.RefreshFromMainThread();
+            }
 
             if (!settled)
             {
@@ -140,6 +163,17 @@ namespace OmniBonk.Scripts
             steamInviteService?.Poll();
             OpenNetplayMenuForInvite();
 
+            if (LobbyPanel.Current == null
+                && VersionMismatchModal.Current == null
+                && Plugin.Instance?.PlayTogetherButton != null)
+            {
+                var mismatch = steamLobbyService.ConsumeLastVersionMismatch();
+                if (mismatch != null)
+                {
+                    VersionMismatchModal.Show(mismatch);
+                }
+            }
+
             // The bridge would leave the invite's lobby before its code is read.
             if (steamInviteService is { IsResolving: true })
             {
@@ -147,6 +181,75 @@ namespace OmniBonk.Scripts
             }
 
             steamLobbyPresenceService?.Poll();
+        }
+
+        private void PollPendingJoin(float delta)
+        {
+            pendingJoinPollAccumulator += delta;
+            if (pendingJoinPollAccumulator < PendingJoinPollIntervalSeconds)
+            {
+                return;
+            }
+            pendingJoinPollAccumulator = 0f;
+
+            var playTogether = Plugin.Instance?.PlayTogetherButton;
+            if (playTogether == null)
+            {
+                return;
+            }
+
+            if (synchronizationService != null && synchronizationService.HasNetplaySessionInitialized())
+            {
+                return;
+            }
+
+            if (GameManager.Instance != null && GameManager.Instance.player != null)
+            {
+                return;
+            }
+
+            // On cold launch, wait until Steam readiness settles (or becomes Ready) so we don't delete the handoff file before Steam is up.
+            if (ModConfig.UseSteamTransport.Value
+                && !settled
+                && steamService.Readiness != SteamReadiness.Ready)
+            {
+                return;
+            }
+
+            if (!PendingJoinFileReader.TryConsumePendingJoin(out var code))
+            {
+                return;
+            }
+
+            Plugin.Log.LogInfo($"[pending-join] Consumed launcher handoff; joining room {code}.");
+
+            if (VersionMismatchModal.Current != null)
+            {
+                VersionMismatchModal.Current.CloseFromExternal();
+            }
+
+            if (LobbyPanel.Current != null)
+            {
+                Plugin.Services.GetService<ILobbyViewService>()?.ResetReadyState();
+                netplaySessionService?.Cancel();
+                if (steamLobbyService != null && steamLobbyService.State == SteamLobbyState.InLobby)
+                {
+                    steamLobbyService.LeaveLobby();
+                }
+                LobbyPanel.Current.CloseForRejoin();
+            }
+
+            playTogether.JoinLobby(code);
+        }
+
+        public void OnApplicationQuit()
+        {
+            discordRichPresenceService?.Stop();
+        }
+
+        public void OnDestroy()
+        {
+            discordRichPresenceService?.Stop();
         }
 
         /// <summary>Main menu only, so a mid-run invite waits. Once per invite (consumes the code), not once per launch.</summary>

@@ -14,6 +14,7 @@ namespace OmniBonk.Patches
     {
         private static readonly ISynchronizationService synchronizationService = Plugin.Services.GetService<ISynchronizationService>();
         private static readonly IPlayerManagerService playerManagerService = Plugin.Services.GetService<IPlayerManagerService>();
+        private static readonly IPlayerStasisService playerStasisService = Plugin.Services.GetService<IPlayerStasisService>();
 
         /// <summary>OB-19: report once per session.</summary>
         private static bool hasReportedForeignInventory = false;
@@ -34,6 +35,17 @@ namespace OmniBonk.Patches
 
             // OB-19 diagnostic: the send is stamped with the local owner even for a remote inventory.
             ReportIfForeignInventory(__instance);
+
+            if (weaponData != null && __instance != null
+                && __instance.Pointer == GameManager.Instance?.player?.inventory?.weaponInventory?.Pointer)
+            {
+                int level = 1;
+                if (__instance.weapons != null && __instance.weapons.TryGetValue(weaponData.eWeapon, out var wBase) && wBase != null)
+                {
+                    level = wBase.level;
+                }
+                playerStasisService?.RecordLocalWeaponUpgrade(weaponData.eWeapon, level, upgradeOffer);
+            }
 
             synchronizationService.OnWeaponAdded(__instance, weaponData, upgradeOffer);
 

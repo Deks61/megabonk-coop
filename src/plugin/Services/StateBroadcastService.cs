@@ -32,7 +32,8 @@ namespace OmniBonk.Services
         IEnemyManagerService enemyManagerService,
         IProjectileManagerService projectileManagerService,
         IFinalBossOrbManagerService finalBossOrbManagerService,
-        ISpawnedObjectManagerService spawnedObjectManagerService) : IStateBroadcastService
+        ISpawnedObjectManagerService spawnedObjectManagerService,
+        ITeamRunStatsTrackerService teamRunStatsTrackerService) : IStateBroadcastService
     {
         /// <summary>Chunk budget; separate from <c>UdpClientService</c>'s copy, a promotion threshold for unsplittable messages.</summary>
         private const int MAX_PACKET_SIZE_BYTES = 1000;
@@ -81,6 +82,17 @@ namespace OmniBonk.Services
                 if (playerManagerService.IsGameOver())
                 {
                     isGameOver = true;
+                    var runDuration = (double)Assets.Scripts.Utility.MyTime.runTimer;
+                    if (teamRunStatsTrackerService.TryBuildBroadcast(
+                        playerManagerService,
+                        runDuration,
+                        isVictory: false,
+                        out var summaryBroadcast))
+                    {
+                        Transport.SendToAllClients(summaryBroadcast, NetDelivery.ReliableOrdered);
+                        EventManager.OnTeamRunSummaryBroadcast(summaryBroadcast);
+                    }
+
                     IGameNetworkMessage wsMessage = new GameOver();
                     Transport.SendToAllClients(wsMessage, NetDelivery.ReliableOrdered);
                     EventManager.OnGameOver(wsMessage as GameOver);

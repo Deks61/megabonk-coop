@@ -15,6 +15,8 @@ namespace OmniBonk.Common.Messages.GameNetworkMessages
         public int ProtocolVersion { get; set; }
 
         /// <summary>Display only.</summary>
-        public string ModVersion { get; set; }
+        public string ModVersion { get; set; } = string.Empty;
+
+        public string GameVersion { get; set; } = string.Empty;
     }
 }

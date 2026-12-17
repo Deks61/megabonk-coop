@@ -32,6 +32,18 @@ namespace OmniBonk.Patches
                 return;
             }
 
+            var stasisService = Plugin.Services?.GetService<IPlayerStasisService>();
+            if (stasisService != null && stasisService.HasPendingStasisRejoin)
+            {
+                IsWaitingForStageReady = false;
+                synchronizationService.TransitionToState(GameEvent.Ready);
+                synchronizationService.TransitionToState(GameEvent.Start);
+                var seed = playerManagerService.GetSeed();
+                MyRandom.random = new Il2CppSystem.Random(seed);
+                synchronizationService.CompletePendingStasisRejoin();
+                return;
+            }
+
             // Not gated on IsLobbyReady(): stale on a client, and this is the only path raising GameEvent.Ready (else the host hangs).
             IsWaitingForStageReady = true;
             MyTime.Pause();

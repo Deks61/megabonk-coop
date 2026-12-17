@@ -1,6 +1,7 @@
 using BepInEx.Logging;
 using OmniBonk.Common.Messages;
 using OmniBonk.Common.Messages.GameNetworkMessages;
+using Microsoft.Extensions.DependencyInjection;
 using OmniBonk.Extensions;
 using OmniBonk.Helpers;
 
@@ -252,6 +253,24 @@ namespace OmniBonk.Services
                 case StageTimerSync timerSync:
                     EventManager.OnStageTimerSync(timerSync);
                     break;
+                case WorldPingPlaced worldPingPlaced:
+                    EventManager.OnWorldPingPlaced(worldPingPlaced);
+                    break;
+                case TeamRunSummaryBroadcast teamRunSummary:
+                    EventManager.OnTeamRunSummaryBroadcast(teamRunSummary);
+                    break;
+                case QuickRestartRequested quickRestart:
+                    EventManager.OnQuickRestartRequested(quickRestart);
+                    break;
+                case TeamPauseStateChanged teamPauseChanged:
+                    EventManager.OnTeamPauseStateChanged(teamPauseChanged);
+                    break;
+                case PlayerEnteredStasis enteredStasis:
+                    EventManager.OnPlayerEnteredStasis(enteredStasis);
+                    break;
+                case PlayerRejoinedFromStasis rejoinedFromStasis:
+                    EventManager.OnPlayerRejoinedFromStasis(rejoinedFromStasis);
+                    break;
                 default:
                     return false;
             }
@@ -412,6 +431,16 @@ namespace OmniBonk.Services
                     EventManager.OnPlayerStealthChanged(stealthChanged);
                     Transport.SendToAllClientsExcept(stealthChanged.OwnerId, stealthChanged);
                     break;
+                case WorldPingPlaced worldPingPlaced:
+                    EventManager.OnWorldPingPlaced(worldPingPlaced);
+                    Transport.SendToAllClientsExcept(worldPingPlaced.SenderId, worldPingPlaced);
+                    break;
+                case TeamPauseStateChanged teamPauseChanged:
+                    EventManager.OnTeamPauseStateChanged(teamPauseChanged);
+                    break;
+                case PlayerProgressCheckpoint progressCheckpoint:
+                    EventManager.OnPlayerProgressCheckpoint(progressCheckpoint);
+                    break;
                 default:
                     return false;
             }
@@ -456,6 +485,13 @@ namespace OmniBonk.Services
             if (player == null)
             {
                 Plugin.Log.LogWarning($"Received ClientReady from unknown player with connection ID {clientReadyId}.");
+                return;
+            }
+
+            var sync = Plugin.Services.GetService<ISynchronizationService>();
+            if (sync != null && sync.TryConsumePendingWorldReplay(clientReadyId))
+            {
+                sync.SendStasisWorldReplayToClient(clientReadyId);
                 return;
             }
 

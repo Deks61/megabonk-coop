@@ -81,5 +81,9 @@ namespace OmniBonk.Services
         IReadOnlyList<ulong> GetMembers();
 
         string DescribeStatus();
+
+        VersionMismatchInfo LastVersionMismatch { get; }
+
+        VersionMismatchInfo ConsumeLastVersionMismatch();
     }
 }

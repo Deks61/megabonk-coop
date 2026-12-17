@@ -31,5 +31,8 @@
 
         /// <summary>Matchmaker room code, distinct from <see cref="Code"/>. Bridge-period only.</summary>
         public const string MatchmakerCode = "mt_mm_code";
+
+        /// <summary>"1" while the host is inside an active run so Steam lobby stays joinable for stasis rejoin.</summary>
+        public const string InRun = "mt_in_run";
     }
 }

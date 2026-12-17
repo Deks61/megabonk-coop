@@ -2,7 +2,9 @@ using OmniBonk.Common;
 using Steamworks;
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace OmniBonk.Services
 {
@@ -68,6 +70,8 @@ namespace OmniBonk.Services
 
         private string pendingJoinCode = "";
 
+        private VersionMismatchInfo lastVersionMismatch;
+
         private bool joinAfterSearch;
 
         private SteamLobbyState stateBeforeSearch = SteamLobbyState.None;
@@ -93,6 +97,11 @@ namespace OmniBonk.Services
         public SteamLobbySearchState SearchState { get; private set; } = SteamLobbySearchState.Idle;
 
         public ulong FoundLobbyId { get; private set; }
+
+        public VersionMismatchInfo LastVersionMismatch => lastVersionMismatch;
+
+        public VersionMismatchInfo ConsumeLastVersionMismatch() =>
+            Interlocked.Exchange(ref lastVersionMismatch, null);
 
         public SteamLobbyService(ISteamService steamService)
         {
@@ -435,19 +444,65 @@ namespace OmniBonk.Services
             lastError = "";
             RefreshMembers();
 
+            // Read all version/code metadata BEFORE LeaveLobby() clears LobbyId/LobbyCode.
+            var lobbyCode = GetLobbyData(SteamLobbyKeys.Code);
             var published = GetLobbyData(Protocol.VersionKey);
-            if (!Protocol.IsCompatible(published))
+            var hostModVersion = GetLobbyData(Protocol.ModVersionKey);
+            var hostGameVersion = GetLobbyData(Protocol.GameVersionKey);
+            var localModVersion = MyPluginInfo.PLUGIN_VERSION;
+            var localGameVersion = Plugin.GameVersion ?? string.Empty;
+            var searchCode = pendingJoinCode;
+            pendingJoinCode = "";
+
+            var protocolMismatch = !Protocol.IsCompatible(published);
+            var gameMismatch = !string.IsNullOrWhiteSpace(hostGameVersion)
+                && !string.IsNullOrWhiteSpace(localGameVersion)
+                && !string.Equals(hostGameVersion.Trim(), localGameVersion.Trim(), StringComparison.OrdinalIgnoreCase);
+
+            if (protocolMismatch || gameMismatch)
             {
-                // Mismatch silently corrupts sessions; empty means a pre-gate build, also refused.
-                var describe = string.IsNullOrEmpty(published) ? "no version" : $"version '{published}'";
+                var rejoinCode = !string.IsNullOrWhiteSpace(lobbyCode)
+                    ? lobbyCode
+                    : !string.IsNullOrWhiteSpace(searchCode)
+                        ? searchCode
+                        : (Configuration.ModConfig.UseSteamTransport.Value && lobbyId != 0UL
+                            ? lobbyId.ToString(CultureInfo.InvariantCulture)
+                            : string.Empty);
+
+                var displayHostMod = !string.IsNullOrWhiteSpace(hostModVersion)
+                    ? hostModVersion
+                    : (string.IsNullOrWhiteSpace(published) ? "< 1.0.2" : $"protocol {published}");
+
+                lastVersionMismatch = new VersionMismatchInfo(
+                    hasModVersionMismatch: protocolMismatch,
+                    hasGameVersionMismatch: gameMismatch,
+                    localModVersion: localModVersion,
+                    hostModVersion: displayHostMod,
+                    localGameVersion: localGameVersion,
+                    hostGameVersion: hostGameVersion,
+                    rejoinCode: rejoinCode);
+
                 LeaveLobby();
-                Fail(
-                    $"Lobby {lobbyId} publishes {describe}; this build speaks protocol "
-                    + $"{Protocol.Version}. Left it. Both players need the same mod version.");
+
+                if (protocolMismatch)
+                {
+                    var describe = string.IsNullOrEmpty(published) ? "no version" : $"version '{published}'";
+                    Fail(
+                        $"Lobby {lobbyId} publishes {describe}; this build speaks protocol "
+                        + $"{Protocol.Version}. Left it. Both players need the same mod version.");
+                }
+                else
+                {
+                    Fail(
+                        $"Lobby {lobbyId} runs game version '{hostGameVersion}', but your game is "
+                        + $"'{localGameVersion}'. Left it.");
+                }
+
                 return;
             }
 
-            LobbyCode = GetLobbyData(SteamLobbyKeys.Code);
+            lastVersionMismatch = null;
+            LobbyCode = lobbyCode;
             PublishConnectString();
 
             Plugin.Log.LogInfo(
@@ -499,6 +554,17 @@ namespace OmniBonk.Services
             }
 
             var normalised = NormaliseCode(code);
+            if (joinWhenFound
+                && key == SteamLobbyKeys.Code
+                && normalised.Length > CodeLength
+                && ulong.TryParse(normalised, NumberStyles.None, CultureInfo.InvariantCulture, out var directLobbyId)
+                && directLobbyId > 0UL)
+            {
+                pendingJoinCode = normalised;
+                JoinLobby(directLobbyId);
+                return;
+            }
+
             if (normalised.Length != CodeLength)
             {
                 SearchState = SteamLobbySearchState.Failed;
@@ -508,9 +574,7 @@ namespace OmniBonk.Services
 
             try
             {
-                // P1-3: filter by protocol so mismatched builds never appear. The entry check still applies.
-                SteamMatchmaking.AddRequestLobbyListStringFilter(
-                    Protocol.VersionKey, Protocol.Version.ToString(), ELobbyComparison.k_ELobbyComparisonEqual);
+                // No Protocol.VersionKey filter here so mismatched lobbies are still found, entered, and inspected for VersionMismatchModal.
                 SteamMatchmaking.AddRequestLobbyListStringFilter(
                     key, normalised, ELobbyComparison.k_ELobbyComparisonEqual);
 
@@ -616,8 +680,11 @@ namespace OmniBonk.Services
             LobbyCode = GenerateCode();
 
             SetLobbyData(Protocol.VersionKey, Protocol.Version.ToString());
+            SetLobbyData(Protocol.ModVersionKey, MyPluginInfo.PLUGIN_VERSION);
+            SetLobbyData(Protocol.GameVersionKey, Plugin.GameVersion ?? "");
             SetLobbyData(SteamLobbyKeys.Code, LobbyCode);
             SetLobbyData(SteamLobbyKeys.HostName, Configuration.ModConfig.PlayerName.Value ?? "");
+            SetLobbyData(SteamLobbyKeys.InRun, "0");
 
             PublishConnectString();
         }

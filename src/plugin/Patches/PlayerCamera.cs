@@ -19,7 +19,12 @@ namespace OmniBonk.Patches
                 return true;
             }
 
-            if (Plugin.Instance.CameraSwitcher.IsFollowingTarget)
+            if (Scripts.CameraSwitcher.IsSpectatorInputBlocked(allowWhenDead: true))
+            {
+                return true;
+            }
+
+            if (Plugin.Instance.CameraSwitcher != null && Plugin.Instance.CameraSwitcher.IsSpectating)
             {
                 Plugin.Instance.CameraSwitcher.UpdateFromPlayerRotation(playerRotation);
                 return false;

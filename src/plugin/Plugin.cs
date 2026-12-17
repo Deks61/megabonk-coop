@@ -20,6 +20,7 @@ using OmniBonk.Scripts.Enemies;
 using OmniBonk.Scripts.Interactables;
 using OmniBonk.Scripts.Modal;
 using OmniBonk.Scripts.NetPlayer;
+using OmniBonk.Scripts.Ping;
 using OmniBonk.Scripts.Snapshot;
 using OmniBonk.Services;
 using Microsoft.Extensions.DependencyInjection;
@@ -51,6 +52,7 @@ namespace OmniBonk
         public Dictionary<ECharacter, RawImage> CharactersIcon = [];
         public NetPlayersDisplayer NetPlayersDisplayer = null;
         public CameraSwitcher CameraSwitcher = null;
+        public WorldPingController WorldPingController = null;
         public PlayTogetherButton PlayTogetherButton = null;
         public AchievementPopup AchievementPopup = null;
         public NotificationQueueManager NotificationQueueManager = null;
@@ -61,6 +63,24 @@ namespace OmniBonk
         public NetworkMode Mode = new();
 
         public static IServiceProvider Services { get; private set; } = null!;
+        public static string GameVersion { get; private set; } = string.Empty;
+
+        internal static void RefreshGameVersion()
+        {
+            if (!string.IsNullOrWhiteSpace(GameVersion))
+            {
+                return;
+            }
+
+            try
+            {
+                GameVersion = Application.version ?? string.Empty;
+            }
+            catch
+            {
+                GameVersion = string.Empty;
+            }
+        }
 
         internal static new ManualLogSource Log;
         public static float PLAYER_FEET_OFFSET_Y = 1.50f;
@@ -128,6 +148,7 @@ namespace OmniBonk
             Log = base.Log;
             Log.LogInfo($"Plugin {MyPluginInfo.PLUGIN_GUID} is loaded!");
 
+            RefreshGameVersion();
             ModConfig.Initialize(Config);
 
             Helpers.UnityDiagnostics.EnableStackTraces();
@@ -170,12 +191,15 @@ namespace OmniBonk
             ClassInjector.RegisterTypeInIl2Cpp<DisplayBar>();
             ClassInjector.RegisterTypeInIl2Cpp<CustomInventoryHud>();
             ClassInjector.RegisterTypeInIl2Cpp<CameraSwitcher>();
+            ClassInjector.RegisterTypeInIl2Cpp<WorldPingController>();
             ClassInjector.RegisterTypeInIl2Cpp<PlayTogetherButton>();
             ClassInjector.RegisterTypeInIl2Cpp<CustomButton>();
             ClassInjector.RegisterTypeInIl2Cpp<ModalBase>();
             ClassInjector.RegisterTypeInIl2Cpp<Scripts.Modal.LobbyPanel>();
             ClassInjector.RegisterTypeInIl2Cpp<LoadingModal>();
             ClassInjector.RegisterTypeInIl2Cpp<ChangelogModal>();
+            ClassInjector.RegisterTypeInIl2Cpp<VersionMismatchModal>();
+            ClassInjector.RegisterTypeInIl2Cpp<TeamRunSummaryPanel>();
             ClassInjector.RegisterTypeInIl2Cpp<TargetSwitcher>();
             ClassInjector.RegisterTypeInIl2Cpp<TargetSwitcherManager>();
             ClassInjector.RegisterTypeInIl2Cpp<EnemyInterpolatorManager>();
@@ -224,6 +248,9 @@ namespace OmniBonk
             services.AddSingleton<ILobbySettingsService, LobbySettingsService>();
             services.AddSingleton<IItemProjectileVisualService, ItemProjectileVisualService>();
             services.AddSingleton<IEndlessRunService, EndlessRunService>();
+            services.AddSingleton<ITeamRunStatsTrackerService, TeamRunStatsTrackerService>();
+            services.AddSingleton<ITeamPauseService, TeamPauseService>();
+            services.AddSingleton<IPlayerStasisService, PlayerStasisService>();
             services.AddSingleton<ISteamService, SteamService>();
             services.AddSingleton<ISteamLobbyService, SteamLobbyService>();
             services.AddSingleton<ISteamAvatarService, SteamAvatarService>();
@@ -236,6 +263,7 @@ namespace OmniBonk
             services.AddSingleton<SteamInviteService>();
             services.AddSingleton<SteamPersonaService>();
             services.AddSingleton<INetplaySessionService, NetplaySessionService>();
+            services.AddSingleton<IDiscordRichPresenceService, DiscordRichPresenceService>();
 
             Services = services.BuildServiceProvider();
 
@@ -245,6 +273,7 @@ namespace OmniBonk
 
             _ = Services.GetRequiredService<ISynchronizationService>();
             _ = Services.GetRequiredService<IItemProjectileVisualService>(); // Eager: it subscribes in its constructor.
+            Services.GetRequiredService<IDiscordRichPresenceService>().Start();
             try
             {
                 var harmony = new HarmonyLib.Harmony(MyPluginInfo.PLUGIN_GUID);
@@ -281,6 +310,10 @@ namespace OmniBonk
             GameObject.DontDestroyOnLoad(goCameraSwitcher);
             CameraSwitcher = goCameraSwitcher.AddComponent<CameraSwitcher>();
 
+            var goWorldPingController = new GameObject("WorldPingController");
+            GameObject.DontDestroyOnLoad(goWorldPingController);
+            WorldPingController = goWorldPingController.AddComponent<WorldPingController>();
+
             var goNotificationQueueManager = new GameObject("NotificationQueueManager");
             GameObject.DontDestroyOnLoad(goNotificationQueueManager);
             NotificationQueueManager = goNotificationQueueManager.AddComponent<NotificationQueueManager>();
@@ -298,6 +331,12 @@ namespace OmniBonk
             var goSteamTicker = new GameObject("SteamTicker");
             GameObject.DontDestroyOnLoad(goSteamTicker);
             goSteamTicker.AddComponent<SteamTicker>();
+        }
+
+        public override bool Unload()
+        {
+            Services?.GetService<IDiscordRichPresenceService>()?.Stop();
+            return base.Unload();
         }
 
         public void AddPrefab(GameObject prefab)
@@ -344,6 +383,36 @@ namespace OmniBonk
 
         }
 
+        public void EnsureFallbackCharacterIcons()
+        {
+            var dataManager = DataManager.Instance;
+            if (dataManager == null || dataManager.characterData == null)
+            {
+                return;
+            }
+
+            foreach (var kv in dataManager.characterData)
+            {
+                if (CharactersIcon.ContainsKey(kv.Key))
+                {
+                    continue;
+                }
+
+                var iconTex = kv.Value?.icon;
+                if (iconTex == null)
+                {
+                    continue;
+                }
+
+                var go = new GameObject($"CharIconFallback_{kv.Key}");
+                go.hideFlags = HideFlags.HideAndDontSave;
+                UnityEngine.Object.DontDestroyOnLoad(go);
+                var raw = go.AddComponent<RawImage>();
+                raw.texture = iconTex;
+                CharactersIcon[kv.Key] = raw;
+            }
+        }
+
         public void PreventDeath()
         {
             if (hasPreventedDeath)
@@ -359,18 +428,14 @@ namespace OmniBonk
 
         private void OnPlayerDied()
         {
-            if (CameraSwitcher == null || CameraSwitcher.IsFollowingTarget)
+            if (CameraSwitcher == null || CameraSwitcher.IsSpectating)
             {
                 return;
             }
 
-            var playerManager = Services.GetService<IPlayerManagerService>();
-            var netPlayer = playerManager.GetRandomNetPlayer();
-
-            if (netPlayer != null)
-            {
-                CameraSwitcher.SwitchToTarget(netPlayer.ConnectionId);
-            }
+            var playerTransform = GameManager.Instance?.player?.transform;
+            var deathOrigin = playerTransform != null ? playerTransform.position : Vector3.zero;
+            CameraSwitcher.SwitchToGhostMode(deathOrigin);
         }
 
         public void RestoreDeath(bool invokeDeathEvent)
@@ -562,6 +627,11 @@ namespace OmniBonk
             }
         }
 
+        internal bool HasActiveBlockingModal()
+        {
+            return modal != null;
+        }
+
         /// <summary>Always pair with <see cref="RestorePlayerInventoryActions"/> in a <c>finally</c>, or singleplayer breaks too.</summary>
         public void SavePlayerInventoryActions()
         {
@@ -659,10 +729,17 @@ namespace OmniBonk
                     var cameraSwitcher = Instance?.CameraSwitcher;
                     if (cameraSwitcher != null) // Unity's overloaded == also catches a destroyed object.
                     {
-                        var spectateTarget = cameraSwitcher.GetCurrentTarget();
-                        if (spectateTarget != null)
+                        if (cameraSwitcher.IsGhostFreeFly && GameManager.Instance?.playerCamera?.camera != null)
                         {
-                            target = spectateTarget.position;
+                            target = GameManager.Instance.playerCamera.camera.transform.position;
+                        }
+                        else
+                        {
+                            var spectateTarget = cameraSwitcher.GetCurrentTarget();
+                            if (spectateTarget != null)
+                            {
+                                target = spectateTarget.position;
+                            }
                         }
                     }
                 }

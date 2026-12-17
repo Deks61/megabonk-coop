@@ -42,10 +42,12 @@ namespace OmniBonk.Scripts.NetPlayer
 
         // The seam: latency comes from whichever transport is carrying the session.
         private INetTransport udpClientService;
+        private IPlayerStasisService playerStasisService;
 
         protected void Awake()
         {
             udpClientService = Plugin.Services.GetService<INetTransport>();
+            playerStasisService = Plugin.Services.GetService<IPlayerStasisService>();
         }
 
         public void Initialize(Player player, RawImage iconTemplate, Transform parent, float cardHeight)
@@ -345,8 +347,13 @@ namespace OmniBonk.Scripts.NetPlayer
 
         private void Update()
         {
-            UpdateDisplayBars(false);
             UpdateLatency();
+            if (Player != null && playerStasisService != null && playerStasisService.IsInStasis(Player.ConnectionId))
+            {
+                return;
+            }
+
+            UpdateDisplayBars(false);
 
             if (Inventory == null) return;
 
@@ -373,7 +380,17 @@ namespace OmniBonk.Scripts.NetPlayer
 
         private void UpdateLatency()
         {
-            if (latencyText == null || udpClientService == null) return;
+            if (latencyText == null) return;
+
+            if (Player != null && playerStasisService != null && playerStasisService.IsInStasis(Player.ConnectionId))
+            {
+                latencyText.gameObject.SetActive(true);
+                latencyText.text = "STASIS (Reconnecting...)";
+                latencyText.color = new Color(1f, 0.78f, 0.2f, 1f);
+                return;
+            }
+
+            if (udpClientService == null) return;
 
             int latency = udpClientService.GetLatency(Player.ConnectionId);
 

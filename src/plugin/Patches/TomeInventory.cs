@@ -11,6 +11,7 @@ namespace OmniBonk.Patches
     internal class TomeInventoryPatches
     {
         private static readonly ISynchronizationService synchronizationService = Plugin.Services.GetService<ISynchronizationService>();
+        private static readonly IPlayerStasisService playerStasisService = Plugin.Services.GetService<IPlayerStasisService>();
 
         [HarmonyPostfix]
         [HarmonyPatch(nameof(TomeInventory.AddTome))]
@@ -24,6 +25,17 @@ namespace OmniBonk.Patches
             if (!Plugin.CAN_SEND_MESSAGES)
             {
                 return;
+            }
+
+            if (tomeData != null && __instance != null
+                && __instance.Pointer == GameManager.Instance?.player?.inventory?.tomeInventory?.Pointer)
+            {
+                int level = 1;
+                if (__instance.tomeLevels != null && __instance.tomeLevels.TryGetValue(tomeData.eTome, out var curLvl))
+                {
+                    level = curLvl;
+                }
+                playerStasisService?.RecordLocalTomeUpgrade(tomeData.eTome, level, rarity, upgradeOffer);
             }
 
             synchronizationService.OnTomeAdded(__instance, tomeData, upgradeOffer, rarity);

@@ -22,6 +22,17 @@ namespace OmniBonk.Patches
         private static readonly IPlayerManagerService playerManagerService = Plugin.Services.GetService<IPlayerManagerService>();
 
         private static bool isWaitingForServerResponse = false;
+        private static bool pendingQuickRestart = false;
+
+        internal static void SetPendingQuickRestart()
+        {
+            pendingQuickRestart = true;
+        }
+
+        internal static void ClearPendingQuickRestart()
+        {
+            pendingQuickRestart = false;
+        }
 
         [HarmonyPrefix]
         [HarmonyPatch(nameof(MapController.StartNewMap))]
@@ -32,12 +43,23 @@ namespace OmniBonk.Patches
                 return true;
             }
 
-            if (TransitionUI.Instance.isTransitioning)
+            if (TransitionUI.Instance != null && TransitionUI.Instance.isTransitioning)
             {
                 return false;
             }
 
             var isHost = synchronizationService.IsServerMode() ?? false;
+
+            if (pendingQuickRestart)
+            {
+                UnityEngine.Random.InitState(playerManagerService.GetSeed());
+                if (isHost)
+                {
+                    Plugin.Instance.IS_HOST_READY = false;
+                    Plugin.Instance.HideModal();
+                }
+                return true;
+            }
 
             if (!isHost)
             {
@@ -115,6 +137,12 @@ namespace OmniBonk.Patches
 
             var isHost = synchronizationService.IsServerMode() ?? false;
 
+            if (pendingQuickRestart)
+            {
+                pendingQuickRestart = false;
+                return;
+            }
+
             if (!isHost)
             {
                 return;
@@ -151,9 +179,14 @@ namespace OmniBonk.Patches
         [HarmonyPatch(nameof(MapController.RestartRun))]
         public static bool RestartRun_Prefix()
         {
-            if (!synchronizationService.HasNetplaySessionStarted())
+            if (!synchronizationService.HasNetplaySessionInitialized())
             {
                 return true;
+            }
+
+            if (synchronizationService.IsServerMode() == true)
+            {
+                synchronizationService.TriggerTeamQuickRestart();
             }
 
             return false;

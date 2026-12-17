@@ -102,6 +102,12 @@ namespace OmniBonk.Configuration
         /// <summary>Maximum half-RTT compensation applied to incoming StageTimerSync packets, seconds.</summary>
         internal const float STAGE_TIMER_MAX_HALF_RTT_SECONDS = 0.25f;
 
+        /// <summary>Periodic PlayerProgressCheckpoint upload cadence, seconds.</summary>
+        internal const float STASIS_CHECKPOINT_INTERVAL_SECONDS = 15f;
+
+        /// <summary>Post-rejoin invulnerability grace period, seconds.</summary>
+        internal const float REJOIN_GRACE_SECONDS = 3f;
+
         #endregion
 
         #region Spawn fairness (OB-11)

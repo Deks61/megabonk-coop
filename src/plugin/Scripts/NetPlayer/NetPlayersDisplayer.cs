@@ -164,7 +164,7 @@ namespace OmniBonk.Scripts.NetPlayer
             }
         }
 
-        private void ClearAllPlayers()
+        internal void ClearAllPlayers()
         {
             for (int i = 0; i < playerCards.Count; i++)
             {

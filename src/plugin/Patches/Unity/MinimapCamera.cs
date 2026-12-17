@@ -15,6 +15,7 @@ namespace OmniBonk.Patches.Unity
         private static Transform savedParent;
         private static Vector3 savedLocalPosition;
         private static bool hasSavedAttachment;
+        private static GameObject ghostAnchor;
 
         /// <summary>
         /// Tracks the alive parent/localPosition and self-heals if <c>MinimapCamera.Update</c> detached it while dead.
@@ -107,11 +108,33 @@ namespace OmniBonk.Patches.Unity
             camTransform.position = new Vector3(x, y, z);
         }
 
+        internal static void FollowWorldPosition(Vector3 worldPos)
+        {
+            if (!synchronizationService.HasNetplaySessionStarted())
+            {
+                return;
+            }
+
+            if (ghostAnchor == null)
+            {
+                ghostAnchor = new GameObject("MinimapGhostAnchor");
+                UnityEngine.Object.DontDestroyOnLoad(ghostAnchor);
+            }
+
+            ghostAnchor.transform.position = worldPos;
+            FollowSpectateTarget(ghostAnchor.transform);
+        }
+
         internal static void Reset()
         {
             savedParent = null;
             savedLocalPosition = Vector3.zero;
             hasSavedAttachment = false;
+            if (ghostAnchor != null)
+            {
+                UnityEngine.Object.Destroy(ghostAnchor);
+                ghostAnchor = null;
+            }
         }
 
         private static MyPlayer ResolveLocalPlayer()

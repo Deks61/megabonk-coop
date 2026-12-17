@@ -1,4 +1,5 @@
 using BepInEx.Configuration;
+using UnityEngine;
 
 namespace OmniBonk.Configuration
 {
@@ -19,6 +20,14 @@ namespace OmniBonk.Configuration
         public static ConfigEntry<bool> ShrineDuoBoost { get; private set; }
         public static ConfigEntry<bool> EndlessRun { get; private set; }
         public static ConfigEntry<float> EncounterInputGraceSeconds { get; private set; }
+        public static ConfigEntry<string> PingKeyPrimary { get; private set; }
+        public static ConfigEntry<string> PingKeySecondary { get; private set; }
+        public static ConfigEntry<float> GhostFlySpeed { get; private set; }
+        public static ConfigEntry<float> GhostFastMultiplier { get; private set; }
+        public static ConfigEntry<string> TeamPauseKey { get; private set; }
+        public static ConfigEntry<int> StasisTimeoutSeconds { get; private set; }
+        public static ConfigEntry<bool> EnableDiscordRichPresence { get; private set; }
+        public static ConfigEntry<string> DiscordApplicationId { get; private set; }
         public static ConfigEntry<bool> LogAllocationRate { get; private set; }
         public static ConfigEntry<bool> LogFrameTiming { get; private set; }
 #if DEBUG
@@ -361,6 +370,54 @@ namespace OmniBonk.Configuration
                 false,
                 "Allow game saves during netplay sessions."
             );
+            PingKeyPrimary = config.Bind(
+                "Gameplay",
+                "PingKeyPrimary",
+                "Mouse2",
+                "Primary key/mouse button to place a contextual 3D world ping (Unity KeyCode name, e.g. Mouse2)."
+            );
+            PingKeySecondary = config.Bind(
+                "Gameplay",
+                "PingKeySecondary",
+                "G",
+                "Secondary key to place a contextual 3D world ping (Unity KeyCode name, e.g. G)."
+            );
+            GhostFlySpeed = config.Bind(
+                "Gameplay",
+                "GhostFlySpeed",
+                28f,
+                "Base movement speed for Ghost Free-Fly spectator camera."
+            );
+            GhostFastMultiplier = config.Bind(
+                "Gameplay",
+                "GhostFastMultiplier",
+                2.5f,
+                "Speed multiplier when holding LeftShift in Ghost Free-Fly spectator mode."
+            );
+            TeamPauseKey = config.Bind(
+                "Gameplay",
+                "TeamPauseKey",
+                "F9",
+                "Key to toggle synchronized Team Pause for all players (Unity KeyCode name, e.g. F9)."
+            );
+            StasisTimeoutSeconds = config.Bind(
+                "Gameplay",
+                "StasisTimeoutSeconds",
+                600,
+                "How many seconds a disconnected teammate is kept in stasis for mid-run Steam rejoin before being removed (0 disables stasis)."
+            );
+            EnableDiscordRichPresence = config.Bind(
+                "Integrations",
+                "EnableDiscordRichPresence",
+                true,
+                "Publish current OmniBonk co-op status (menu, lobby code, stage/endless room, party size) to local Discord Rich Presence over IPC."
+            );
+            DiscordApplicationId = config.Bind(
+                "Integrations",
+                "DiscordApplicationId",
+                "1359247829048819863",
+                "Discord Application ID used for Rich Presence IPC. Leave empty to disable Discord Rich Presence."
+            );
             EnabledSharedExperience = config.Bind(
                 "Gameplay",
                 "EnabledSharedExperience",
@@ -408,6 +465,17 @@ namespace OmniBonk.Configuration
                 "Start the run on Forest, Desert or Graveyard. " +
                 "Only the host's setting counts: it applies to everyone in the session."
             );
+        }
+
+        public static KeyCode ParseKeyCode(ConfigEntry<string> entry, KeyCode fallback)
+        {
+            var raw = entry?.Value;
+            if (!string.IsNullOrWhiteSpace(raw) && System.Enum.TryParse<KeyCode>(raw.Trim(), true, out var parsed))
+            {
+                return parsed;
+            }
+
+            return fallback;
         }
 
         public static void Save()

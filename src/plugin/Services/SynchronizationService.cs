@@ -24,6 +24,8 @@ using Assets.Scripts.Utility;
 using BepInEx.Logging;
 using Il2CppInterop.Runtime;
 using Il2CppInterop.Runtime.InteropTypes;
+using Inventory__Items__Pickups.Xp_and_Levels;
+using Microsoft.Extensions.DependencyInjection;
 using OmniBonk.Common.Messages;
 using OmniBonk.Common.Messages.GameNetworkMessages;
 using OmniBonk.Common.Models;
@@ -154,6 +156,18 @@ namespace OmniBonk.Services
         /// <summary>OB-6. Client: our bar filled first; ask the host to complete this shrine.</summary>
         public void RequestChargeShrineCompletion(ChargeShrine shrine);
         public void OnChangeGold(int amount);
+
+        public int GetCurrentStageIndex();
+        public void TriggerTeamQuickRestart();
+        public void OnReceivedQuickRestartRequested(QuickRestartRequested message);
+        public void OnPeerEnteredStasis(string persistentKey, uint connectionId, string playerName);
+        public void OnStasisPlayerExpired(StasisPlayerRecord record);
+        public void HandleSteamStasisRejoin(Introduced introduced, StasisPlayerRecord record);
+        public void OnReceivedPlayerEnteredStasis(PlayerEnteredStasis message);
+        public void OnReceivedPlayerRejoinedFromStasis(PlayerRejoinedFromStasis message);
+        public void CompletePendingStasisRejoin();
+        public bool TryConsumePendingWorldReplay(uint connectionId);
+        public void SendStasisWorldReplayToClient(uint connectionId);
     }
     internal class SynchronizationService : ISynchronizationService
     {
@@ -174,7 +188,12 @@ namespace OmniBonk.Services
         private readonly ITrackerService trackerService;
         private readonly ILobbySettingsService lobbySettingsService;
         private readonly IEndlessRunService endlessRunService;
+        private readonly ITeamRunStatsTrackerService teamRunStatsTrackerService;
+        private readonly ITeamPauseService teamPauseService;
+        private readonly IPlayerStasisService playerStasisService;
+        private readonly ISteamLobbyService steamLobbyService;
         private readonly ManualLogSource logger;
+        private RunConfig lastRunConfig;
         private readonly ConcurrentBag<SpawnedObject> toSpawns = [];
         private readonly ConcurrentBag<SpawnedObjectInCrypt> toUpdate = [];
 
@@ -240,11 +259,19 @@ namespace OmniBonk.Services
             ILobbyViewService lobbyViewService,
             ITrackerService trackerService,
             ILobbySettingsService lobbySettingsService,
-            IEndlessRunService endlessRunService
+            IEndlessRunService endlessRunService,
+            ITeamRunStatsTrackerService teamRunStatsTrackerService,
+            ITeamPauseService teamPauseService,
+            IPlayerStasisService playerStasisService,
+            ISteamLobbyService steamLobbyService
             )
         {
             this.lobbySettingsService = lobbySettingsService;
             this.endlessRunService = endlessRunService;
+            this.teamRunStatsTrackerService = teamRunStatsTrackerService;
+            this.teamPauseService = teamPauseService;
+            this.playerStasisService = playerStasisService;
+            this.steamLobbyService = steamLobbyService;
             this.playerManagerService = playerManagerService;
             this.enemyManagerService = enemyManagerService;
             this.projectileManagerService = projectileManagerService;
@@ -332,6 +359,11 @@ namespace OmniBonk.Services
             EventManager.SubscribeItemVisualEffectsEvents(ItemVisualSync.OnReceived);
             EventManager.SubscribePlayerStealthChangedEvents(OnReceivedPlayerStealthChanged);
             EventManager.SubscribeStageTimerSyncEvents(StageTimerSyncService.OnReceivedStageTimerSync);
+            EventManager.SubscribeTeamRunSummaryBroadcastEvents(OnReceivedTeamRunSummaryBroadcast);
+            EventManager.SubscribeQuickRestartRequestedEvents(OnReceivedQuickRestartRequested);
+            EventManager.SubscribePlayerProgressCheckpointEvents(this.playerStasisService.OnReceivedPlayerProgressCheckpoint);
+            EventManager.SubscribePlayerEnteredStasisEvents(OnReceivedPlayerEnteredStasis);
+            EventManager.SubscribePlayerRejoinedFromStasisEvents(OnReceivedPlayerRejoinedFromStasis);
 
             cancellationToken = cancellationTokenSource.Token;
             this.udpClientService = udpClientService;
@@ -345,6 +377,11 @@ namespace OmniBonk.Services
 
         public bool IsLobbyReady()
         {
+            if (!(IsServerMode() ?? false) && playerStasisService.HasPendingStasisRejoin)
+            {
+                return true;
+            }
+
             var host = playerManagerService.GetHost();
             if (host == null)
             {
@@ -352,9 +389,10 @@ namespace OmniBonk.Services
                 return false;
             }
 
-            var allPlayers = playerManagerService.GetAllPlayers();
+            var allPlayers = playerManagerService.GetAllPlayers().ToList();
+            var activePlayers = allPlayers.Where(p => !playerStasisService.IsInStasis(p.ConnectionId)).ToList();
 
-            if (allPlayers.Count() < 2)
+            if (activePlayers.Count == 0 || (allPlayers.Count < 2 && currentState < State.Started))
             {
                 logger.LogInfo("Not enough players to start the game.");
                 return false;
@@ -369,7 +407,7 @@ namespace OmniBonk.Services
             // Defect C: replicated IsReady can be last round's, so a client also needs the host's ack for this round.
             return readinessService.HasStamp
                 && acknowledgedRoundId == readinessService.RoundId
-                && playerManagerService.GetAllPlayers().All(p => p.IsReady)
+                && activePlayers.All(p => p.IsReady)
                 && udpClientService.HasAllPeersConnected();
         }
 
@@ -381,9 +419,20 @@ namespace OmniBonk.Services
         public void Reset()
         {
             currentState = State.None;
+            lastRunConfig = null;
+            acknowledgedRoundId = 0;
+            Patches.MapControllerPatches.ClearPendingQuickRestart();
+            teamPauseService.Reset();
+            playerStasisService.Reset();
+            if ((IsServerMode() ?? false) && ModConfig.UseSteamTransport.Value && steamLobbyService.IsOwner)
+            {
+                steamLobbyService.SetLobbyData(SteamLobbyKeys.InRun, "0");
+            }
             shadyGuysBoughtElsewhere.Clear();
             lobbySettingsService.Reset();
             endlessRunService.Reset();
+            teamRunStatsTrackerService.Reset();
+            Plugin.Instance?.WorldPingController?.ResetPings();
 #if DEBUG
             Helpers.TestLoadout.Reset();
 #endif
@@ -426,6 +475,13 @@ namespace OmniBonk.Services
             enemyManagerService.ResetReviverSpawnCounts();
 
             Plugin.Instance.HasDungeonTimerStarted = false;
+            RefreshDiscordPresence();
+        }
+
+        private static void RefreshDiscordPresence()
+        {
+            Scripts.MainThreadDispatcher.Enqueue(() =>
+                Plugin.Services?.GetService<IDiscordRichPresenceService>()?.RefreshFromMainThread());
         }
 
         public void OnSpawnedObject(GameObject obj)
@@ -723,13 +779,19 @@ namespace OmniBonk.Services
             }
 #endif
 
-            var pause = UiManager.Instance.pause; //Disable restart buttons in pause menu
+            var isHostSession = IsServerMode() ?? false;
+            if (isHostSession && ModConfig.UseSteamTransport.Value && steamLobbyService.IsOwner)
+            {
+                steamLobbyService.SetLobbyData(SteamLobbyKeys.InRun, "1");
+            }
+
+            var pause = UiManager.Instance.pause; //Keep B_Restart unlocked for host; clients cannot restart
             var buttons = Il2CppFindHelper.RuntimeGetComponentsInChildren<MyButton>(pause);
             foreach (var button in buttons)
             {
                 if (button.name == "B_Restart") //If one day we want to disable setting : button.name == "B_Settings" 
                 {
-                    button.state = MyButton.EButtonState.Inactive;
+                    button.state = isHostSession ? MyButton.EButtonState.Active : MyButton.EButtonState.Inactive;
                     button.RefreshState();
                 }
             }
@@ -743,6 +805,10 @@ namespace OmniBonk.Services
             {
                 Plugin.Instance.NetPlayersDisplayer.AddPlayer(netPlayer);
                 var spawnedPlayer = playerManagerService.EnsureNetPlayerSpawned(netPlayer.ConnectionId);
+                if (spawnedPlayer != null && playerStasisService.IsInStasis(netPlayer.ConnectionId))
+                {
+                    spawnedPlayer.SetStasis(true);
+                }
                 var playerColor = Plugin.Instance.NetPlayersDisplayer.GetPlayerColor(netPlayer.ConnectionId);
 
                 // Both null checks are load-bearing: a throw here kills StartGame and WaitForLobbyReady.
@@ -769,6 +835,7 @@ namespace OmniBonk.Services
             gameBalanceService.Initialize();
 
             Plugin.Instance.PreventDeath();
+            RefreshDiscordPresence();
         }
 
         private void SendSpawnedObject(uint netplayId, GameObject obj)
@@ -851,8 +918,11 @@ namespace OmniBonk.Services
                         player.IsReady = true;
                         playerManagerService.UpdatePlayer(player);
 
-                        // Participants captured once; a live count moves under the barrier (cf. SE-6).
-                        var participants = playerManagerService.GetAllPlayers().Select(p => p.ConnectionId).ToList();
+                        // Participants captured once; a live count moves under the barrier (cf. SE-6). Exclude stasis players.
+                        var participants = playerManagerService.GetAllPlayers()
+                            .Where(p => !playerStasisService.IsInStasis(p.ConnectionId))
+                            .Select(p => p.ConnectionId)
+                            .ToList();
                         var stamp = readinessService.OpenRound(participants);
 
                         readinessService.TryMarkReady(player.ConnectionId, stamp.SessionId, stamp.RoundId);
@@ -918,14 +988,19 @@ namespace OmniBonk.Services
                     Patches.SpawnPlayerPortalPatches.Reset();
 
                     EventManager.OnPortalOpened();
+                    RefreshDiscordPresence();
 
                     break;
                 case GameEvent.FinalPortalOpened:
                     currentState = State.Endgame;
+                    BroadcastTeamRunSummaryIfHost(isVictory: true);
+                    RefreshDiscordPresence();
                     break;
                 case GameEvent.GameOver:
                     currentState = State.GameOver;
+                    BroadcastTeamRunSummaryIfHost(isVictory: false);
                     Plugin.Instance.RestoreDeath(true);
+                    RefreshDiscordPresence();
                     break;
                 default:
                     logger.LogWarning($"Unhandled client event: {gameEvent}");
@@ -942,6 +1017,9 @@ namespace OmniBonk.Services
             encounterService.ClearClosedEncounters();
 
             hasHandledBossDefeatedThisStage = false;
+
+            teamRunStatsTrackerService.ClearStageDeduplication();
+            Plugin.Instance?.WorldPingController?.ClearAllPings();
 
             spawnedObjectManagerService.ResetForNextLevel();
             enemyManagerService.ResetForNextLevel();
@@ -2074,6 +2152,9 @@ namespace OmniBonk.Services
             var isHost = IsServerMode() ?? false;
             if (isHost)
             {
+                var isBoss = BossDiagnostics.IsBoss(instance) || instance.IsStageBoss() || instance.IsFinalBoss();
+                teamRunStatsTrackerService.RecordDamage(attackerId, damageContainer.damage, isBoss);
+
                 // OB-34: summed per enemy tick; flushed by FlushEnemyDamage and OnEnemyDied.
                 enemyDamageAggregator.Add(
                     enemySpawned.Key,
@@ -2249,6 +2330,10 @@ namespace OmniBonk.Services
             var isHost = IsServerMode() ?? false;
             if (isHost)
             {
+                var killerId = diedByOwnerId ?? playerManagerService.GetLocalPlayer().ConnectionId;
+                var isBoss = BossDiagnostics.IsBoss(enemy) || enemy.IsStageBoss() || enemy.IsFinalBoss();
+                teamRunStatsTrackerService.RecordKill(killerId, isBoss);
+
                 // Flush pending hits first; clients drop hits for an already removed enemy.
                 enemyDamageAggregator.FlushIfPending(enemySpawned.Key, sendEnemyDamagedToClients);
                 udpClientService.SendToAllClients(message, NetDelivery.ReliableOrdered);
@@ -2302,7 +2387,12 @@ namespace OmniBonk.Services
             }
 
             var isHost = IsServerMode() ?? false;
-            if (!isHost)
+            if (isHost)
+            {
+                var isBoss = BossDiagnostics.IsBoss(enemy) || enemy.IsStageBoss() || enemy.IsFinalBoss();
+                teamRunStatsTrackerService.RecordKill(died.DiedByOwnerId, isBoss);
+            }
+            else
             {
                 // OB-37: no client-side on-hit procs here; the host runs them (HitItemOwnership).
 
@@ -2351,6 +2441,7 @@ namespace OmniBonk.Services
 
             var cam = GameManager.Instance.player.minimapCamera.GetComponent<MinimapCamera>();
             cam.arrowDict.Clear(); //Prevent sometimes double add for portal arrow
+            Plugin.Instance?.WorldPingController?.RestoreMinimapArrows();
 
             // OB-46: CanSpawnPortal (VA 0x1804C5540); the tier's last stage raises A_BossDefeated(false).
             var bossSpawner = spawnedObjectManagerService.GetSpecific<InteractableBossSpawner>();
@@ -2712,6 +2803,7 @@ namespace OmniBonk.Services
         public void OnSpawnedChest(Vector3 position, Quaternion rotation, UnityEngine.Object obj)
         {
             var chestId = chestManagerService.AddChest(obj);
+            chestManagerService.RecordChestTransform(chestId, position, rotation);
 
             IGameNetworkMessage message = new SpawnedChest
             {
@@ -2756,10 +2848,13 @@ namespace OmniBonk.Services
 
             if (isHost)
             {
+                playerStasisService.MarkCheckpointDirty();
+                teamRunStatsTrackerService.RecordChestOpened(playerManagerService.GetLocalPlayer().ConnectionId, chestSpawned.Key);
                 udpClientService.SendToAllClients(message, NetDelivery.ReliableOrdered);
             }
             else
             {
+                playerStasisService.MarkCheckpointDirty();
                 udpClientService.SendToHost(message, NetDelivery.ReliableOrdered);
             }
         }
@@ -2771,6 +2866,11 @@ namespace OmniBonk.Services
             {
                 logger.LogWarning("Chest object not found in ChestManagerService when processing OnReceivedChestOpened.");
                 return;
+            }
+
+            if (IsServerMode() ?? false)
+            {
+                teamRunStatsTrackerService.RecordChestOpened(opened.OwnerId, opened.ChestId);
             }
 
             if (IsSharedExperienceEnabled())
@@ -3016,6 +3116,7 @@ namespace OmniBonk.Services
 
         public void OnInteractableUsed(BaseInteractable instance)
         {
+            playerStasisService.MarkCheckpointDirty();
             var netplayId = DynamicData.For(instance.gameObject).Get<uint?>("netplayId");
 
             if (!netplayId.HasValue)
@@ -3138,6 +3239,12 @@ namespace OmniBonk.Services
 
             if (isHost)
             {
+                if (netplayId.HasValue && instance.GetComponentInChildren<InteractableChest>() != null)
+                {
+                    teamRunStatsTrackerService.RecordInteractableChestOpened(
+                        playerManagerService.GetLocalPlayer().ConnectionId,
+                        netplayId.Value);
+                }
                 udpClientService.SendToAllClients(message, NetDelivery.ReliableOrdered);
             }
             else
@@ -3333,6 +3440,11 @@ namespace OmniBonk.Services
                     $"[interactable] {used.OwnerId}'s interaction with object {used.NetplayId} ({used.Action}) "
                     + $"has no match here ({spawnedObjectManagerService.GetAllSpawnedObjects().Count()} registered); skipped.");
                 return;
+            }
+
+            if ((IsServerMode() ?? false) && interactableObj.GetComponentInChildren<InteractableChest>() != null)
+            {
+                teamRunStatsTrackerService.RecordInteractableChestOpened(used.OwnerId, used.NetplayId);
             }
 
             // OB-12: snapshot the tally so the Interact branch can be counted whichever sub-path ran.
@@ -3589,6 +3701,7 @@ namespace OmniBonk.Services
                         var interactableReviver = interactableObj.GetComponentInChildren<InteractableReviver>();
                         if (interactableReviver != null)
                         {
+                            interactableReviver.SetActivator(used.OwnerId);
                             interactableReviver.Interact();
                             break;
                         }
@@ -4592,6 +4705,7 @@ namespace OmniBonk.Services
             }
             else
             {
+                teamRunStatsTrackerService.RecordPlayerDeath(playerId);
                 udpClientService.SendToAllClients(diedMessage, NetDelivery.ReliableOrdered);
 
                 var allPlayersAliveIdWithout = GetRetargetCandidatePlayerIds(playerId);
@@ -4609,6 +4723,15 @@ namespace OmniBonk.Services
                 udpClientService.SendToAllClients(message, NetDelivery.ReliableOrdered);
 
                 SpawnReviver(GameManager.Instance.player.transform.position, GameManager.Instance.player.playerRenderer.activeMaterials, localPlayer.ConnectionId);
+            }
+
+            // Fallback: ensure spectator Ghost Free-Fly enters even if PlayerHealth.A_Died did not invoke Plugin.OnPlayerDied.
+            if (Plugin.Instance?.CameraSwitcher != null && !Plugin.Instance.CameraSwitcher.IsSpectating)
+            {
+                var deathOrigin = GameManager.Instance?.player != null
+                    ? GameManager.Instance.player.transform.position
+                    : Vector3.zero;
+                Plugin.Instance.CameraSwitcher.SwitchToGhostMode(deathOrigin);
             }
         }
 
@@ -4660,8 +4783,13 @@ namespace OmniBonk.Services
                     return;
                 }
 
+                var wasAlive = diedPlayer.Hp > 0;
                 diedPlayer.Hp = 0;
                 playerManagerService.UpdatePlayer(diedPlayer);
+                if (wasAlive)
+                {
+                    teamRunStatsTrackerService.RecordPlayerDeath(died.PlayerId);
+                }
                 var netPlayer = playerManagerService.GetNetPlayerByNetplayId(died.PlayerId);
                 if (netPlayer == null)
                 {
@@ -4880,6 +5008,7 @@ namespace OmniBonk.Services
 
         public void OnRunStarted(RunConfig runConfig)
         {
+            lastRunConfig = runConfig;
             TransitionToState(GameEvent.Loading);
 
             IGameNetworkMessage message = new RunStarted
@@ -4894,6 +5023,11 @@ namespace OmniBonk.Services
             var isHost = IsServerMode() ?? false;
             if (isHost)
             {
+                if (ModConfig.UseSteamTransport.Value && steamLobbyService.IsOwner)
+                {
+                    steamLobbyService.SetLobbyData(SteamLobbyKeys.InRun, "1");
+                }
+
                 // First, on the same ReliableOrdered channel, so settings land before the run begins.
                 lobbySettingsService.BroadcastToClients();
                 udpClientService.SendToAllClients(message, NetDelivery.ReliableOrdered);
@@ -4901,6 +5035,7 @@ namespace OmniBonk.Services
                 // After RunStarted, so the first room reaches each client behind its run start.
                 endlessRunService.BeginRun(isHost: true, runConfig);
             }
+            RefreshDiscordPresence();
         }
         private void OnReceivedRunStarted(RunStarted started)
         {
@@ -4931,6 +5066,7 @@ namespace OmniBonk.Services
                 runConfig.challenge = currentChallenge;
             }
 
+            lastRunConfig = runConfig;
             logger.LogInfo($"Received RunStarted message. Starting new map {mapData} with stage {stageDataName} at index {runConfig.mapTierIndex} with challenge {started.ChallengeName}.");
 
             TransitionToState(GameEvent.Loading);
@@ -4938,6 +5074,7 @@ namespace OmniBonk.Services
             Plugin.Instance.HideModal();
             MapController.StartNewMap(runConfig);
             endlessRunService.BeginRun(isHost: false, runConfig);
+            RefreshDiscordPresence();
         }
 
         private void OnReceivedPlayerDisconnected(PlayerDisconnected disconnected)
@@ -5273,6 +5410,7 @@ namespace OmniBonk.Services
 
         public void OnItemAdded(EItem item)
         {
+            playerStasisService.MarkCheckpointDirty(immediate: true);
             IGameNetworkMessage message = new ItemAdded
             {
                 EItem = (int)item,
@@ -5282,6 +5420,7 @@ namespace OmniBonk.Services
             var isServer = IsServerMode() ?? false;
             if (isServer)
             {
+                teamRunStatsTrackerService.RecordItemCollected(playerManagerService.GetLocalPlayer().ConnectionId);
                 udpClientService.SendToAllClients(message, NetDelivery.ReliableOrdered);
             }
             else
@@ -5292,6 +5431,11 @@ namespace OmniBonk.Services
 
         private void OnReceivedItemAdded(ItemAdded added)
         {
+            if (IsServerMode() ?? false)
+            {
+                teamRunStatsTrackerService.RecordItemCollected(added.OwnerId);
+            }
+
             var netPlayer = playerManagerService.GetNetPlayerByNetplayId(added.OwnerId);
             if (netPlayer == null)
             {
@@ -5700,6 +5844,7 @@ namespace OmniBonk.Services
 
         public void RewardFinished()
         {
+            playerStasisService.MarkCheckpointDirty(immediate: true);
             // Failsafe clock starts on report; some callers never open an encounter window.
             encounterService.BeginWaiting();
 
@@ -5852,6 +5997,7 @@ namespace OmniBonk.Services
 
         public void OnChangeGold(int amount)
         {
+            playerStasisService.MarkCheckpointDirty();
             IGameNetworkMessage message = new GoldChanged
             {
                 Amount = amount,
@@ -5889,6 +6035,15 @@ namespace OmniBonk.Services
             IGameNetworkMessage message = new ChargeShrineCompleted { ShrineNetplayId = shrineNetplayId.Value };
             udpClientService.SendToAllClients(message, NetDelivery.ReliableOrdered);
             logger.LogInfo($"OB-6: shrine {shrineNetplayId.Value} completed on the host; told every client.");
+
+            var chargers = shrineChargingPlayers.TryGetValue(shrineNetplayId.Value, out var activeChargers) && activeChargers != null
+                ? activeChargers.ToList()
+                : new List<uint>();
+            if (chargers.Count == 0 && playerManagerService.GetLocalPlayer() is { } localPlayer)
+            {
+                chargers.Add(localPlayer.ConnectionId);
+            }
+            teamRunStatsTrackerService.RecordChargeShrineCompleted(shrineNetplayId.Value, chargers);
         }
 
         /// <summary>Shrines this client has already asked about, so a request is sent once.</summary>
@@ -5977,6 +6132,894 @@ namespace OmniBonk.Services
             {
                 inventory.ChangeGold(changed.Amount);
             }
+        }
+
+        private void BroadcastTeamRunSummaryIfHost(bool isVictory)
+        {
+            if (!(IsServerMode() ?? false))
+            {
+                return;
+            }
+
+            var runDuration = (double)Assets.Scripts.Utility.MyTime.runTimer;
+            if (teamRunStatsTrackerService.TryBuildBroadcast(
+                playerManagerService,
+                runDuration,
+                isVictory,
+                out var broadcast))
+            {
+                udpClientService.SendToAllClients(broadcast, NetDelivery.ReliableOrdered);
+                EventManager.OnTeamRunSummaryBroadcast(broadcast);
+            }
+        }
+
+        private void OnReceivedTeamRunSummaryBroadcast(TeamRunSummaryBroadcast summary)
+        {
+            teamRunStatsTrackerService.SetLatestSummary(summary);
+        }
+
+        public int GetCurrentStageIndex()
+        {
+            try
+            {
+                return MapController.GetStageIndex();
+            }
+            catch
+            {
+                return 0;
+            }
+        }
+
+        public void TriggerTeamQuickRestart()
+        {
+            if (!(IsServerMode() ?? false))
+            {
+                return;
+            }
+
+            var runConfig = MapController.runConfig ?? lastRunConfig;
+            if (runConfig == null || runConfig.mapData == null || runConfig.stageData == null)
+            {
+                logger.LogWarning("[quick-restart] Missing RunConfig; cannot perform quick restart.");
+                return;
+            }
+
+            lastRunConfig = runConfig;
+            var newSeed = UnityEngine.Random.Range(int.MinValue, int.MaxValue);
+            var endlessActive = endlessRunService.Active || lobbySettingsService.EndlessEnabled;
+
+            var msg = new QuickRestartRequested
+            {
+                NewSeed = newSeed,
+                MapData = (int)runConfig.mapData.eMap,
+                StageData = runConfig.stageData.name,
+                MapTierIndex = runConfig.mapTierIndex,
+                MusicTrackIndex = runConfig.musicTrackIndex,
+                ChallengeName = runConfig.challenge?.name ?? string.Empty,
+                EndlessRun = endlessActive
+            };
+
+            udpClientService.SendToAllClients(msg, NetDelivery.ReliableOrdered);
+            logger.LogInfo($"[quick-restart] Host starting team quick restart (seed {newSeed}).");
+
+            ResetRunStateForQuickRestart();
+
+            playerManagerService.SetSeed(newSeed);
+            UnityEngine.Random.InitState(newSeed);
+
+            if (ModConfig.UseSteamTransport.Value && steamLobbyService.IsOwner)
+            {
+                steamLobbyService.SetLobbyData(SteamLobbyKeys.Seed, newSeed.ToString());
+                steamLobbyService.SetLobbyData(SteamLobbyKeys.InRun, "1");
+            }
+
+            Patches.MapControllerPatches.SetPendingQuickRestart();
+            Plugin.Instance.HideModal();
+            TransitionToState(GameEvent.Loading);
+            MapController.StartNewMap(runConfig);
+            endlessRunService.BeginRun(isHost: true, runConfig);
+            RefreshDiscordPresence();
+        }
+
+        public void OnReceivedQuickRestartRequested(QuickRestartRequested message)
+        {
+            if (message == null || (IsServerMode() ?? false))
+            {
+                return;
+            }
+
+            var runConfig = BuildRunConfig(
+                message.MapData,
+                message.StageData,
+                message.MapTierIndex,
+                message.MusicTrackIndex,
+                message.ChallengeName) ?? MapController.runConfig ?? lastRunConfig;
+
+            if (runConfig == null)
+            {
+                logger.LogWarning("[quick-restart] Could not resolve RunConfig for QuickRestartRequested.");
+                return;
+            }
+
+            lastRunConfig = runConfig;
+            logger.LogInfo($"[quick-restart] Client applying QuickRestartRequested (seed {message.NewSeed}).");
+
+            ResetRunStateForQuickRestart();
+
+            playerManagerService.SetSeed(message.NewSeed);
+            UnityEngine.Random.InitState(message.NewSeed);
+
+            Patches.MapControllerPatches.SetPendingQuickRestart();
+            Plugin.Instance.HideModal();
+            TransitionToState(GameEvent.Loading);
+            MapController.StartNewMap(runConfig);
+            endlessRunService.BeginRun(isHost: false, runConfig);
+            RefreshDiscordPresence();
+        }
+
+        private void ResetRunStateForQuickRestart()
+        {
+            teamPauseService.Reset();
+            RewardStealthHelper.ResetAll();
+            teamRunStatsTrackerService.Reset();
+            readinessService.ResetSession();
+            encounterService.ClearClosedEncounters();
+            encounterService.ResetSession();
+            StageTimerSyncService.Reset();
+            stateBroadcastService.Reset();
+            endlessRunService.Reset();
+            enemyManagerService.ResetReviverSpawnCounts();
+            Plugin.Services?.GetService<IDesyncDetectorService>()?.Reset();
+            Plugin.Services?.GetService<IPlayerStatsSyncService>()?.Reset();
+            Plugin.Services?.GetService<IItemProjectileVisualService>()?.Reset();
+            Plugin.Instance?.CameraSwitcher?.ResetToLocalPlayer();
+            Plugin.Instance?.WorldPingController?.ResetPings();
+
+            // Disconnect any stasis peers before clearing stasis state so they do not linger in players
+            // with IsInStasis == false and Hp > 0 after Quick Restart.
+            var stasisIds = playerStasisService.GetActiveRecords()
+                .Select(r => r.OriginalConnectionId)
+                .Concat(playerManagerService.GetAllPlayers()
+                    .Where(p => playerStasisService.IsInStasis(p.ConnectionId))
+                    .Select(p => p.ConnectionId))
+                .Distinct()
+                .ToList();
+            foreach (var stasisId in stasisIds)
+            {
+                playerManagerService.Disconnect(stasisId);
+            }
+
+            playerStasisService.ResetForQuickRestart();
+
+            try
+            {
+                var pauseUi = UiManager.Instance?.pause;
+                if (pauseUi != null)
+                {
+                    if (pauseUi.gameObject != null && pauseUi.gameObject.activeSelf)
+                    {
+                        pauseUi.Resume();
+                        pauseUi.gameObject.SetActive(false);
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            Patches.SpawnPlayerPortalPatches.Reset();
+            Patches.ChestWindowUiPatches.Reset();
+            Patches.LevelUpScreenPatches.Reset();
+            Patches.Unity.MinimapCameraPatches.Reset();
+            Patches.Projectiles.RocketPatches.Reset();
+            Patches.Projectiles.ProjectileBasePatches.ResetReceived();
+            Patches.Projectiles.ProjectileBasePatches.ClearOpacityCache();
+            Patches.Enemies.DebuffAttribution.Clear();
+            DesyncDetectorService.ClearEnemyDiedReceived();
+            Helpers.EncounterInputGrace.Reset();
+
+            try
+            {
+                CoroutineRunner.Instance.Stop(newObjectToSpawnRoutine);
+                newObjectToSpawnRoutine = null;
+                CoroutineRunner.Instance.Stop(pendingEnemySpawnRoutine);
+                pendingEnemySpawnRoutine = null;
+                readyGeneration++;
+                CoroutineRunner.Instance.Stop(readyRetryRoutine);
+                readyRetryRoutine = null;
+            }
+            catch
+            {
+            }
+
+            acknowledgedRoundId = 0;
+            pendingSharedXp = 0;
+            shadyGuysBoughtElsewhere.Clear();
+            while (toSpawns.TryTake(out _)) { }
+            while (toUpdate.TryTake(out _)) { }
+            cryptUpdateAttempts.Clear();
+            spawnAttempts.Clear();
+            pendingEnemySpawns.Clear();
+            enemiesDiedBeforeSpawn.Clear();
+            pendingRescaledHp.Clear();
+            enemyDamageAggregator.Clear();
+            shrineChargingPlayers.Clear();
+            pylonChargingPlayers.Clear();
+            lampsChargingPlayers.Clear();
+            specificDesertGraves.Clear();
+            currentCoffin = null;
+            hasHandledBossDefeatedThisStage = false;
+
+            PrepareForNextLevel();
+            Plugin.Instance.ClearPrefabs();
+            Plugin.Instance.RestoreDeath(false);
+            Plugin.Instance.NetPlayersDisplayer?.ClearAllPlayers();
+            playerManagerService.ResetForQuickRestart();
+            Plugin.Instance.HasDungeonTimerStarted = false;
+            RefreshDiscordPresence();
+        }
+
+        public void OnPeerEnteredStasis(string persistentKey, uint connectionId, string playerName)
+        {
+            if (!(IsServerMode() ?? false))
+            {
+                return;
+            }
+
+            if (!playerStasisService.IsStasisEnabled)
+            {
+                var departure = new PlayerDisconnected { ConnectionId = connectionId };
+                OnReceivedPlayerDisconnected(departure);
+                udpClientService.SendToAllClients(departure, NetDelivery.ReliableOrdered);
+                return;
+            }
+
+            var player = playerManagerService.GetPlayer(connectionId);
+            var wasDead = player != null && player.Hp == 0;
+
+            var record = playerStasisService.EnterStasisOnHost(
+                persistentKey,
+                connectionId,
+                player,
+                wasDead,
+                GetCurrentStageIndex(),
+                endlessRunService.Transitions,
+                endlessRunService.CompletedLoops);
+
+            if (record == null)
+            {
+                var departure = new PlayerDisconnected { ConnectionId = connectionId };
+                OnReceivedPlayerDisconnected(departure);
+                udpClientService.SendToAllClients(departure, NetDelivery.ReliableOrdered);
+                return;
+            }
+
+            DestroyActiveReviversForPlayer(connectionId);
+            RewardStealthHelper.ClearRemotePlayerStealth(connectionId);
+            readinessService.RemoveParticipant(connectionId);
+            RemoveShrineCharger(connectionId);
+            playerManagerService.GetNetPlayerByNetplayId(connectionId)?.SetStasis(true);
+
+            if (GameManager.Instance != null && GameManager.Instance.player != null)
+            {
+                RetargetAfterDisconnect(connectionId);
+            }
+
+            var msg = new PlayerEnteredStasis
+            {
+                ConnectionId = connectionId,
+                PlayerName = string.IsNullOrWhiteSpace(playerName) ? record.PlayerName : playerName,
+                TimeoutSeconds = record.TimeoutSeconds
+            };
+
+            udpClientService.SendToAllClients(msg, NetDelivery.ReliableOrdered);
+            logger.LogInfo($"[stasis] Player {msg.PlayerName} ({connectionId}) entered stasis for {msg.TimeoutSeconds}s.");
+            RefreshDiscordPresence();
+        }
+
+        public void OnReceivedPlayerEnteredStasis(PlayerEnteredStasis message)
+        {
+            if (message == null)
+            {
+                return;
+            }
+
+            playerStasisService.MarkRemotePlayerEnteredStasis(message.ConnectionId);
+            RewardStealthHelper.ClearRemotePlayerStealth(message.ConnectionId);
+            readinessService.RemoveParticipant(message.ConnectionId);
+            RemoveShrineCharger(message.ConnectionId);
+            DestroyActiveReviversForPlayer(message.ConnectionId);
+            playerManagerService.GetNetPlayerByNetplayId(message.ConnectionId)?.SetStasis(true);
+            logger.LogInfo($"[stasis] Remote player {message.PlayerName} ({message.ConnectionId}) is now in stasis.");
+            RefreshDiscordPresence();
+        }
+
+        public void OnStasisPlayerExpired(StasisPlayerRecord record)
+        {
+            if (record == null || !(IsServerMode() ?? false))
+            {
+                return;
+            }
+
+            logger.LogInfo($"[stasis] Stasis expired for {record.PlayerName} ({record.OriginalConnectionId}); finalizing disconnect.");
+
+            var departure = new PlayerDisconnected
+            {
+                ConnectionId = record.OriginalConnectionId
+            };
+
+            OnReceivedPlayerDisconnected(departure);
+            udpClientService.SendToAllClients(departure, NetDelivery.ReliableOrdered);
+
+            if (ModConfig.UseSteamTransport.Value)
+            {
+                Plugin.Services?.GetService<ISteamNetTransport>()?.CheckHostEmptyLobbyExit(record.PlayerName);
+            }
+            else
+            {
+                Plugin.Services?.GetService<IUdpClientService>()?.CheckHostEmptyLobbyExit(record.PlayerName);
+            }
+            RefreshDiscordPresence();
+        }
+
+        public void HandleSteamStasisRejoin(Introduced introduced, StasisPlayerRecord record)
+        {
+            if (introduced == null || record == null || !(IsServerMode() ?? false))
+            {
+                return;
+            }
+
+            var oldId = record.OriginalConnectionId;
+            var newId = introduced.ConnectionId;
+
+            if (oldId != newId)
+            {
+                playerManagerService.MigratePlayerId(oldId, newId);
+                playerStasisService.MigrateCheckpoint(oldId, newId);
+            }
+
+            playerStasisService.ClearRemotePlayerStasis(oldId);
+            playerStasisService.ClearRemotePlayerStasis(newId);
+
+            var player = playerManagerService.GetPlayer(newId);
+            if (player == null)
+            {
+                playerManagerService.AddPlayer(newId, isHost: false, isSelf: false, introduced.Name);
+                player = playerManagerService.GetPlayer(newId);
+            }
+
+            if (player != null)
+            {
+                player.Name = string.IsNullOrWhiteSpace(introduced.Name) ? record.PlayerName : introduced.Name;
+                player.Character = record.Character;
+                player.Skin = record.Skin ?? string.Empty;
+                player.Hat = record.Hat;
+                player.IsReady = true;
+                player.MaxHp = player.MaxHp > 0 ? player.MaxHp : 100u;
+                player.Hp = player.MaxHp;
+                playerManagerService.UpdatePlayer(player);
+            }
+
+            var hostPos = GameManager.Instance?.player != null
+                ? GameManager.Instance.player.transform.position
+                : Vector3.zero;
+            var spawnPos = hostPos + new Vector3(2f, 0.25f, 0f);
+
+            var netPlayer = playerManagerService.GetNetPlayerByNetplayId(newId);
+            if (netPlayer == null && GameManager.Instance?.player != null)
+            {
+                netPlayer = playerManagerService.EnsureNetPlayerSpawned(newId);
+            }
+
+            if (netPlayer != null)
+            {
+                netPlayer.SetStasis(false);
+                netPlayer.Respawn(spawnPos);
+            }
+
+            var runConfig = MapController.runConfig ?? lastRunConfig;
+            var checkpoint = playerStasisService.GetStoredCheckpoint(newId) ?? record.Checkpoint ?? new PlayerProgressCheckpoint();
+            checkpoint.ConnectionId = newId;
+
+            var rejoinMsg = new PlayerRejoinedFromStasis
+            {
+                ConnectionId = newId,
+                PreviousConnectionId = oldId,
+                PlayerName = player?.Name ?? introduced.Name,
+                MapData = runConfig?.mapData != null ? (int)runConfig.mapData.eMap : 0,
+                StageData = runConfig?.stageData != null ? runConfig.stageData.name : string.Empty,
+                MapTierIndex = runConfig?.mapTierIndex ?? 0,
+                MusicTrackIndex = runConfig?.musicTrackIndex ?? 0,
+                ChallengeName = runConfig?.challenge?.name ?? string.Empty,
+                Seed = playerManagerService.GetSeed(),
+                StageIndex = GetCurrentStageIndex(),
+                StageTimer = MyTime.stageTimer,
+                RunTimer = MyTime.runTimer,
+                FinalSwarmTimer = MyTime.finalSwarmTimer,
+                DifficultyTimer = MyTime.difficultyTimer,
+                CryptTimer = MyTime.cryptTimer,
+                IsDungeonTimerStarted = GameManager.Instance != null && GameManager.Instance.isDungeonTimerStarted,
+                EnabledSharedExperience = IsSharedExperienceEnabled(),
+                EndlessActive = endlessRunService.Active,
+                EndlessTransitions = endlessRunService.Transitions,
+                EndlessCompletedLoops = endlessRunService.CompletedLoops,
+                RosterPlayers = playerManagerService.GetAllPlayers().ToList(),
+                Checkpoint = checkpoint,
+                SpawnPosition = Quantizer.Quantize(spawnPos)
+            };
+
+            playerStasisService.MarkPendingWorldReplay(newId);
+            udpClientService.SendToAllClients(rejoinMsg, NetDelivery.ReliableOrdered);
+            logger.LogInfo($"[stasis] Sent PlayerRejoinedFromStasis for {rejoinMsg.PlayerName} ({newId}).");
+            RefreshDiscordPresence();
+        }
+
+        public void OnReceivedPlayerRejoinedFromStasis(PlayerRejoinedFromStasis message)
+        {
+            if (message == null)
+            {
+                return;
+            }
+
+            var localConnId = playerManagerService.GetLocalConnectionId();
+            if (localConnId == 0 || message.ConnectionId != localConnId)
+            {
+                // Existing peer: wake teammate out of stasis.
+                playerStasisService.ClearRemotePlayerStasis(message.PreviousConnectionId);
+                playerStasisService.ClearRemotePlayerStasis(message.ConnectionId);
+
+                if (message.PreviousConnectionId != message.ConnectionId)
+                {
+                    playerManagerService.MigratePlayerId(message.PreviousConnectionId, message.ConnectionId);
+                }
+
+                var peer = playerManagerService.GetPlayer(message.ConnectionId);
+                if (peer == null)
+                {
+                    playerManagerService.AddPlayer(message.ConnectionId, isHost: false, isSelf: false, message.PlayerName);
+                    peer = playerManagerService.GetPlayer(message.ConnectionId);
+                }
+
+                if (peer != null && message.Checkpoint != null)
+                {
+                    peer.Name = message.PlayerName;
+                    peer.Character = message.Checkpoint.Character;
+                    peer.Skin = message.Checkpoint.Skin ?? string.Empty;
+                    peer.Hat = message.Checkpoint.Hat;
+                    peer.IsReady = true;
+                    peer.Hp = peer.MaxHp > 0 ? peer.MaxHp : 100u;
+                    playerManagerService.UpdatePlayer(peer);
+                }
+
+                var np = playerManagerService.GetNetPlayerByNetplayId(message.ConnectionId);
+                if (np == null && GameManager.Instance?.player != null)
+                {
+                    Plugin.Instance.EnsureFallbackCharacterIcons();
+                    var p = playerManagerService.GetPlayer(message.ConnectionId);
+                    if (p != null)
+                    {
+                        Plugin.Instance.NetPlayersDisplayer?.AddPlayer(p);
+                    }
+                    np = playerManagerService.EnsureNetPlayerSpawned(message.ConnectionId);
+                }
+
+                if (np != null)
+                {
+                    np.SetStasis(false);
+                    np.Respawn(Quantizer.Dequantize(message.SpawnPosition));
+                }
+
+                return;
+            }
+
+            // Rejoining client: load stage directly and apply pending stasis rejoin.
+            logger.LogInfo($"[stasis] Applying PlayerRejoinedFromStasis for local player {message.ConnectionId} on stage {message.StageData}.");
+
+            Plugin.Instance.Mode.EnabledSharedExperience = message.EnabledSharedExperience;
+            Scripts.Modal.LobbyPanel.Current?.CloseForRejoin();
+            Plugin.Instance.HideModal();
+            Plugin.Instance.EnsureFallbackCharacterIcons();
+
+            playerStasisService.ResetForQuickRestart();
+            playerStasisService.SetPendingStasisRejoin(message);
+            playerManagerService.SyncRosterFromRejoin(message.RosterPlayers, message.ConnectionId);
+            playerManagerService.SetSeed(message.Seed);
+            UnityEngine.Random.InitState(message.Seed);
+
+            if (message.Checkpoint != null)
+            {
+                CharacterMenu.selectedCharacter = (ECharacter)message.Checkpoint.Character;
+                try
+                {
+                    var prefs = SaveManager.Instance?.config?.preferences;
+                    if (prefs != null)
+                    {
+                        prefs.selectedCharacter = (ECharacter)message.Checkpoint.Character;
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            endlessRunService.RestoreStasisState(message.EndlessActive, message.EndlessTransitions, message.EndlessCompletedLoops);
+
+            var runConfig = BuildRunConfig(
+                message.MapData,
+                message.StageData,
+                message.MapTierIndex,
+                message.MusicTrackIndex,
+                message.ChallengeName);
+
+            if (runConfig == null)
+            {
+                logger.LogError($"[stasis] Failed to build RunConfig for map {message.MapData} stage {message.StageData}.");
+                return;
+            }
+
+            lastRunConfig = runConfig;
+            TransitionToState(GameEvent.Loading);
+            MapController.StartNewMap(runConfig);
+        }
+
+        public void CompletePendingStasisRejoin()
+        {
+            var rejoin = playerStasisService.PendingRejoinData;
+            if (rejoin == null)
+            {
+                return;
+            }
+
+            playerStasisService.ClearPendingStasisRejoin();
+
+            try
+            {
+                MyTime.stageTimer = rejoin.StageTimer;
+                MyTime.runTimer = rejoin.RunTimer;
+                MyTime.finalSwarmTimer = rejoin.FinalSwarmTimer;
+                MyTime.difficultyTimer = rejoin.DifficultyTimer;
+                MyTime.cryptTimer = rejoin.CryptTimer;
+                if (GameManager.Instance != null)
+                {
+                    GameManager.Instance.isDungeonTimerStarted = rejoin.IsDungeonTimerStarted;
+                }
+                Plugin.Instance.HasDungeonTimerStarted = rejoin.IsDungeonTimerStarted;
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning($"[stasis] Could not restore timers during rejoin: {ex.Message}");
+            }
+
+            var localGamePlayer = GameManager.Instance?.player;
+            if (localGamePlayer != null)
+            {
+                localGamePlayer.transform.position = Quantizer.Dequantize(rejoin.SpawnPosition);
+            }
+
+            var cp = rejoin.Checkpoint;
+            var inv = localGamePlayer?.inventory;
+            if (cp != null && inv != null)
+            {
+                playerStasisService.IsRestoringRejoinProgress = true;
+                Plugin.CAN_SEND_MESSAGES = false;
+                Plugin.Instance.SavePlayerInventoryActions();
+
+                var savedTomeUpgrade = TomeInventory.A_TomeUpgrade;
+                var savedItemAdded = ItemInventory.A_ItemAdded;
+                var savedLevelUp = PlayerXp.A_LevelUp;
+                TomeInventory.A_TomeUpgrade = null;
+                ItemInventory.A_ItemAdded = null;
+                PlayerXp.A_LevelUp = null;
+
+                try
+                {
+                    if (inv.playerXp != null)
+                    {
+                        inv.playerXp.level = Math.Max(1, cp.Level);
+                        inv.playerXp.xp = Math.Max(0, cp.Xp);
+                        inv.playerXp.leftOverXp = Math.Max(0f, cp.LeftOverXp);
+                    }
+
+                    var goldDelta = cp.Gold - inv.goldInt;
+                    if (goldDelta != 0)
+                    {
+                        inv.ChangeGold(goldDelta);
+                    }
+
+                    if (cp.Weapons != null && inv.weaponInventory != null && DataManager.Instance?.weapons != null)
+                    {
+                        foreach (var w in cp.Weapons)
+                        {
+                            var eWeapon = (EWeapon)w.WeaponId;
+                            if (!DataManager.Instance.weapons.TryGetValue(eWeapon, out var weaponData) || weaponData == null)
+                            {
+                                continue;
+                            }
+
+                            if (inv.weaponInventory.weapons != null
+                                && inv.weaponInventory.weapons.TryGetValue(eWeapon, out var existingWeapon)
+                                && existingWeapon != null
+                                && existingWeapon.level >= w.Level)
+                            {
+                                continue;
+                            }
+
+                            var mods = ConvertModelModifiers(w.Upgrades);
+                            inv.weaponInventory.AddWeapon(weaponData, mods);
+                        }
+                    }
+
+                    if (cp.Tomes != null && inv.tomeInventory != null && DataManager.Instance?.tomeData != null)
+                    {
+                        foreach (var t in cp.Tomes)
+                        {
+                            var eTome = (ETome)t.TomeId;
+                            if (!DataManager.Instance.tomeData.TryGetValue(eTome, out var tomeData) || tomeData == null)
+                            {
+                                continue;
+                            }
+
+                            if (inv.tomeInventory.tomeLevels != null
+                                && inv.tomeInventory.tomeLevels.TryGetValue(eTome, out var curLevel)
+                                && curLevel >= t.Level)
+                            {
+                                continue;
+                            }
+
+                            var mods = ConvertModelModifiers(t.Upgrades);
+                            inv.tomeInventory.AddTome(tomeData, mods, (ERarity)t.Rarity);
+                        }
+                    }
+
+                    if (cp.Items != null && inv.itemInventory != null)
+                    {
+                        foreach (var itemEntry in cp.Items)
+                        {
+                            var eItem = (EItem)itemEntry.ItemId;
+                            var existingCount = inv.itemInventory.GetAmount(eItem);
+                            for (int i = existingCount; i < itemEntry.Count; i++)
+                            {
+                                inv.itemInventory.AddItem(eItem);
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning($"[stasis] Error while restoring inventory checkpoint: {ex}");
+                }
+                finally
+                {
+                    TomeInventory.A_TomeUpgrade = savedTomeUpgrade;
+                    ItemInventory.A_ItemAdded = savedItemAdded;
+                    PlayerXp.A_LevelUp = savedLevelUp;
+                    Plugin.Instance.RestorePlayerInventoryActions();
+                    Plugin.CAN_SEND_MESSAGES = true;
+                    playerStasisService.IsRestoringRejoinProgress = false;
+                }
+            }
+
+            playerStasisService.StartRejoinGrace(Tunables.REJOIN_GRACE_SECONDS);
+
+            var readyMsg = new ClientInGameReady
+            {
+                ConnectionId = playerManagerService.GetLocalConnectionId()
+            };
+            udpClientService.SendToHost(readyMsg, NetDelivery.ReliableOrdered);
+            logger.LogInfo($"[stasis] Completed rejoin restore; sent ClientInGameReady for {readyMsg.ConnectionId}.");
+            RefreshDiscordPresence();
+        }
+
+        public bool TryConsumePendingWorldReplay(uint connectionId)
+        {
+            return playerStasisService.TryConsumePendingWorldReplay(connectionId);
+        }
+
+        public void SendStasisWorldReplayToClient(uint connectionId)
+        {
+            if (!(IsServerMode() ?? false) || connectionId == 0)
+            {
+                return;
+            }
+
+            int objectsSent = 0;
+            int reviversSent = 0;
+            int chestsSent = 0;
+            int enemiesSent = 0;
+
+            foreach (var (netplayId, obj) in spawnedObjectManagerService.GetAllSpawnedObjects().ToList())
+            {
+                if (obj == null)
+                {
+                    continue;
+                }
+
+                var reviver = obj.GetComponent<InteractableReviver>();
+                if (reviver != null)
+                {
+                    udpClientService.SendToClient(connectionId, new SpawnedReviver
+                    {
+                        Position = obj.transform.position.ToNumericsVector3(),
+                        OwnerConnectionId = reviver.OwnerId,
+                        ReviverId = netplayId
+                    });
+                    reviversSent++;
+                    continue;
+                }
+
+                EItemRarity? rarity = null;
+                var shadyGuy = obj.GetComponentInChildren<InteractableShadyGuy>();
+                if (shadyGuy != null)
+                {
+                    rarity = shadyGuy.rarity;
+                }
+
+                var microWave = obj.GetComponentInChildren<InteractableMicrowave>();
+                if (microWave != null)
+                {
+                    rarity = microWave.rarity;
+                }
+
+                var prefabName = obj.name.Split('(').FirstOrDefault();
+                udpClientService.SendToClient(connectionId, new SpawnedObject
+                {
+                    Id = netplayId,
+                    PrefabName = prefabName,
+                    Position = obj.transform.position.ToNumericsVector3(),
+                    Rotation = obj.transform.rotation.ToNumericsQuaternion(),
+                    Scale = obj.transform.localScale.ToNumericsVector3(),
+                    SpecificData = new Specific
+                    {
+                        ShadyGuyRarity = rarity.HasValue ? (int)rarity.Value : -1
+                    }
+                });
+                objectsSent++;
+            }
+
+            foreach (var (chestId, pos, rot) in chestManagerService.GetAllActiveChestSpawns())
+            {
+                udpClientService.SendToClient(connectionId, new SpawnedChest
+                {
+                    ChestId = chestId,
+                    Position = pos.ToNumericsVector3(),
+                    Rotation = rot.ToNumericsQuaternion()
+                });
+                chestsSent++;
+            }
+
+            var fallbackTargetId = playerManagerService.GetLocalConnectionId();
+            foreach (var kv in enemyManagerService.GetAllRegisteredEnemies().ToList())
+            {
+                var enemy = kv.Value;
+                if (enemy == null || enemy.IsDead() || enemy.gameObject == null || !enemy.gameObject.activeInHierarchy || enemy.enemyData == null)
+                {
+                    continue;
+                }
+
+                var targetId = DynamicData.For(enemy).Get<uint?>("targetId") ?? fallbackTargetId;
+                udpClientService.SendToClient(connectionId, new SpawnedEnemy
+                {
+                    Flag = enemy.IsElite() ? (int)EEnemyFlag.Elite : (int)enemy.enemyFlag,
+                    Id = kv.Key,
+                    TargetId = targetId,
+                    Name = (int)enemy.enemyData.enemyName,
+                    ShouldForce = true,
+                    Position = enemy.transform.position.ToNumericsVector3(),
+                    Wave = enemy.waveNumber,
+                    CanBeElite = enemy.IsElite(),
+                    Hp = enemy.hp,
+                    ExtraSizeMultiplier = 1f,
+                    ReviverId = null
+                });
+                enemiesSent++;
+            }
+
+            StageTimerSyncService.SendSnapshotToClient(connectionId, readinessService, udpClientService);
+            endlessRunService.SendCurrentPlansToClient(connectionId);
+            teamPauseService.SendCurrentStateToClient(connectionId);
+
+            logger.LogInfo(
+                $"[stasis] Replayed world to {connectionId}: {objectsSent} object(s), {reviversSent} reviver(s), {chestsSent} chest(s), {enemiesSent} enemy(ies).");
+        }
+
+        private void DestroyActiveReviversForPlayer(uint ownerConnectionId)
+        {
+            foreach (var (netplayId, obj) in spawnedObjectManagerService.GetAllSpawnedObjects().ToList())
+            {
+                if (obj == null)
+                {
+                    continue;
+                }
+
+                var reviver = obj.GetComponent<InteractableReviver>();
+                if (reviver != null && reviver.OwnerId == ownerConnectionId)
+                {
+                    spawnedObjectManagerService.RemoveSpawnedObject(netplayId, obj, destroyObject: true);
+                }
+            }
+        }
+
+        private static RunConfig BuildRunConfig(int mapDataId, string stageDataName, int mapTierIndex, int musicTrackIndex, string challengeName)
+        {
+            if (DataManager.Instance == null)
+            {
+                return null;
+            }
+
+            var mapData = (Assets.Scripts._Data.MapsAndStages.EMap)mapDataId;
+            var map = DataManager.Instance.GetMap(mapData);
+            if (map == null || map.stages == null)
+            {
+                return null;
+            }
+
+            StageData stageData = null;
+            foreach (var s in map.stages)
+            {
+                if (s != null && s.name == stageDataName)
+                {
+                    stageData = s;
+                    break;
+                }
+            }
+
+            if (stageData == null && map.stages.Length > 0)
+            {
+                stageData = map.stages[0];
+            }
+
+            if (stageData == null)
+            {
+                return null;
+            }
+
+            var runConfig = new RunConfig
+            {
+                mapData = map,
+                stageData = stageData,
+                mapTierIndex = mapTierIndex,
+                musicTrackIndex = musicTrackIndex,
+            };
+
+            if (!string.IsNullOrEmpty(challengeName) && stageData.challenges != null)
+            {
+                foreach (var c in stageData.challenges)
+                {
+                    if (c != null && c.name == challengeName)
+                    {
+                        runConfig.challenge = c;
+                        break;
+                    }
+                }
+            }
+
+            return runConfig;
+        }
+
+        private static Il2CppSystem.Collections.Generic.List<StatModifier> ConvertModelModifiers(List<StatModifierModel> models)
+        {
+            var list = new Il2CppSystem.Collections.Generic.List<StatModifier>();
+            if (models == null)
+            {
+                return list;
+            }
+
+            foreach (var m in models)
+            {
+                if (m == null)
+                {
+                    continue;
+                }
+
+                list.Add(new StatModifier
+                {
+                    stat = (EStat)m.StatType,
+                    modification = m.Value,
+                    modifyType = (EStatModifyType)m.ModificationType
+                });
+            }
+
+            return list;
         }
     }
 }

@@ -8,5 +8,6 @@ namespace OmniBonk.Common.Messages
         public uint ConnectionId { get; set; }
         public string Name { get; set; } = string.Empty;
         public bool IsHost { get; set; }
+        public string ReconnectToken { get; set; } = string.Empty;
     }
 }

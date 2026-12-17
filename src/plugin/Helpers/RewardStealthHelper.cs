@@ -166,6 +166,12 @@ namespace OmniBonk.Helpers
             StartGraceExit();
         }
 
+        internal static void ResetAll()
+        {
+            ForceClear(notifyPeers: false);
+            ClearAllRemoteStealth();
+        }
+
         internal static void ForceClear(bool notifyPeers = true)
         {
             if (activeCoroutine != null)

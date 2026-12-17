@@ -1,16 +1,23 @@
 ﻿using Assets.Scripts.Utility;
+using System;
 using HarmonyLib;
-using OmniBonk.Services;
 using Microsoft.Extensions.DependencyInjection;
+using OmniBonk.Helpers;
+using OmniBonk.Scripts.Button;
+using OmniBonk.Services;
+using UnityEngine;
+using UnityEngine.Localization.Components;
 
 namespace OmniBonk.Patches
 {
     [HarmonyPatch(typeof(PauseUi))]
     internal static class PauseUiPatches
     {
+        private const string TEAM_PAUSE_BUTTON_NAME = "B_TeamPause";
         private static readonly ISynchronizationService synchronizationService = Plugin.Services.GetService<ISynchronizationService>();
+        private static readonly ITeamPauseService teamPauseService = Plugin.Services.GetService<ITeamPauseService>();
 
-        /// <summary>The pause screen does not pause the game in netplay.</summary>
+        /// <summary>The pause screen does not pause the game in netplay unless Team Pause is active.</summary>
         [HarmonyPostfix]
         [HarmonyPatch(nameof(PauseUi.OnEnable))]
         public static void OnEnable_Postfix(PauseUi __instance)
@@ -20,8 +27,119 @@ namespace OmniBonk.Patches
                 return;
             }
 
-            MyTime.Unpause();
+            if (!(teamPauseService?.IsTeamPaused ?? false))
+            {
+                MyTime.Unpause();
+            }
+
+            EnsureTeamPauseButton(__instance);
         }
 
+        private static void EnsureTeamPauseButton(PauseUi pauseUi)
+        {
+            if (pauseUi == null || pauseUi.main == null)
+            {
+                return;
+            }
+
+            var mainTransform = pauseUi.main.transform;
+            var existing = mainTransform.Find(TEAM_PAUSE_BUTTON_NAME);
+            if (existing != null)
+            {
+                RefreshButtonLabel(existing.gameObject);
+                return;
+            }
+
+            Transform template = null;
+            for (int i = 0; i < mainTransform.childCount; i++)
+            {
+                var child = mainTransform.GetChild(i);
+                if (child == null)
+                {
+                    continue;
+                }
+
+                if (child.name == "B_Resume" || child.name == "B_Settings" || child.name == "B_Options")
+                {
+                    if (child.GetComponent<MyButtonNormal>() != null)
+                    {
+                        template = child;
+                        break;
+                    }
+                }
+                else if (template == null && child.GetComponent<MyButtonNormal>() != null)
+                {
+                    template = child;
+                }
+            }
+
+            if (template == null)
+            {
+                return;
+            }
+
+            var clone = UnityEngine.Object.Instantiate(template.gameObject, mainTransform, false);
+            clone.name = TEAM_PAUSE_BUTTON_NAME;
+            clone.transform.SetSiblingIndex(Math.Min(mainTransform.childCount - 1, template.GetSiblingIndex() + 1));
+            clone.SetActive(true);
+
+            var unityButton = clone.GetComponentInChildren<UnityEngine.UI.Button>();
+            if (unityButton != null)
+            {
+                unityButton.onClick.RemoveAllListeners();
+                for (int i = unityButton.onClick.GetPersistentEventCount() - 1; i >= 0; i--)
+                {
+                    unityButton.onClick.SetPersistentListenerState(i, UnityEngine.Events.UnityEventCallState.Off);
+                }
+            }
+
+            var localize = clone.GetComponentInChildren<LocalizeStringEvent>();
+            if (localize != null)
+            {
+                UnityEngine.Object.Destroy(localize);
+            }
+
+            var style = ButtonStyle.CaptureAndRemove(clone);
+            if (!style.Captured)
+            {
+                UnityEngine.Object.Destroy(clone);
+                return;
+            }
+
+            var customButton = clone.AddComponent<CustomButton>();
+            style.ApplyTo(customButton);
+            customButton.SetOnClickAction(() =>
+            {
+                teamPauseService?.RequestToggle();
+                RefreshButtonLabel(clone);
+            });
+
+            RefreshButtonLabel(clone);
+            pauseUi.mainWindow?.FindAllButtonsInWindow();
+        }
+
+        private static void RefreshButtonLabel(GameObject buttonObj)
+        {
+            if (buttonObj == null)
+            {
+                return;
+            }
+
+            var paused = teamPauseService?.IsTeamPaused ?? false;
+            var label = paused ? "Resume Team (F9)" : "Team Pause (F9)";
+            var wrapper = buttonObj.GetComponent<ButtonTextWrapper>();
+            if (wrapper != null && wrapper.t_text != null)
+            {
+                wrapper.t_text.text = label;
+                wrapper.Refresh();
+                return;
+            }
+
+            var tmp = buttonObj.GetComponentInChildren<TMPro.TextMeshProUGUI>();
+            if (tmp != null)
+            {
+                tmp.text = label;
+            }
+        }
     }
 }

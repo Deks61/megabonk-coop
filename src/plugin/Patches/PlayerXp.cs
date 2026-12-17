@@ -9,6 +9,7 @@ namespace OmniBonk.Patches
     internal static class PlayerXpPatches
     {
         private static readonly ISynchronizationService synchronizationService = Plugin.Services.GetService<ISynchronizationService>();
+        private static readonly IPlayerStasisService playerStasisService = Plugin.Services.GetService<IPlayerStasisService>();
 
         /// <summary>Records the total before the add, so the postfix can send the gain.</summary>
         [HarmonyPrefix]
@@ -28,18 +29,25 @@ namespace OmniBonk.Patches
                 return;
             }
 
-            if (!synchronizationService.IsSharedExperienceEnabled())
-            {
-                return;
-            }
-
             if (!Plugin.CAN_SEND_MESSAGES)
             {
                 return;
             }
 
-            // Shared XP is replicated as the GAIN, not the total. See OnReceivedAddXp.
             var gained = __instance.xp - __state;
+            if (gained > 0
+                && __instance != null
+                && __instance.Pointer == GameManager.Instance?.player?.inventory?.playerXp?.Pointer)
+            {
+                playerStasisService?.MarkCheckpointDirty();
+            }
+
+            if (!synchronizationService.IsSharedExperienceEnabled())
+            {
+                return;
+            }
+
+            // Shared XP is replicated as the GAIN, not the total. See OnReceivedAddXp.
             if (gained <= 0)
             {
                 return;

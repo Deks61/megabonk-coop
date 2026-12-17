@@ -34,6 +34,7 @@ namespace OmniBonk.Services
 
         public Player? GetHost();
         public Player? GetLocalPlayer();
+        public uint GetLocalConnectionId();
 
         public void SpawnPlayers();
 
@@ -92,6 +93,9 @@ namespace OmniBonk.Services
         public bool IsRemoteItem(ItemGhost instance);
         public void RemovePlayer(uint clientConnectionId);
         public void ClearLobbyPlayers();
+        public void ResetForQuickRestart();
+        public void MigratePlayerId(uint oldConnectionId, uint newConnectionId);
+        public void SyncRosterFromRejoin(List<Player> roster, uint localConnectionId);
     }
 
     public class PlayerManagerService : IPlayerManagerService
@@ -166,9 +170,19 @@ namespace OmniBonk.Services
             return [.. players.Values];
         }
 
+        private static bool IsPlayerInStasis(uint connectionId)
+        {
+            return Plugin.Services?.GetService<IPlayerStasisService>()?.IsInStasis(connectionId) ?? false;
+        }
+
+        public uint GetLocalConnectionId()
+        {
+            return localConnectionId;
+        }
+
         public IEnumerable<Player> GetAllPlayersAlive()
         {
-            return [.. players.Where(p => p.Value.Hp > 0).Select(p => p.Value)];
+            return [.. players.Where(p => p.Value.Hp > 0 && !IsPlayerInStasis(p.Key)).Select(p => p.Value)];
         }
 
         /// <summary>FIX P1-4.</summary>
@@ -177,7 +191,7 @@ namespace OmniBonk.Services
             var count = 0;
             foreach (var kv in players)
             {
-                if (kv.Value.Hp > 0)
+                if (kv.Value.Hp > 0 && !IsPlayerInStasis(kv.Key))
                 {
                     count++;
                 }
@@ -192,7 +206,7 @@ namespace OmniBonk.Services
             alivePlayersBuffer.Clear();
             foreach (var kv in players)
             {
-                if (kv.Value.Hp > 0)
+                if (kv.Value.Hp > 0 && !IsPlayerInStasis(kv.Key))
                 {
                     alivePlayersBuffer.Add(kv.Value);
                 }
@@ -203,7 +217,7 @@ namespace OmniBonk.Services
 
         public uint? GetRandomPlayerAliveConnectionId()
         {
-            var alivePlayers = players.Where(p => p.Value.Hp > 0).Select(p => p.Value).ToList();
+            var alivePlayers = players.Where(p => p.Value.Hp > 0 && !IsPlayerInStasis(p.Key)).Select(p => p.Value).ToList();
 
             if (alivePlayers.Count == 0)
             {
@@ -853,7 +867,8 @@ namespace OmniBonk.Services
 
         public bool IsGameOver()
         {
-            return players.Values.All(p => p.Hp == 0);
+            var activePlayers = players.Values.Where(p => !IsPlayerInStasis(p.ConnectionId)).ToList();
+            return activePlayers.Count > 0 && activePlayers.All(p => p.Hp == 0);
         }
 
         public void Disconnect(uint connectionId)
@@ -929,6 +944,150 @@ namespace OmniBonk.Services
             isLocalPlayerSet = false;
             hasSelectedCharacter = false;
             seed = 0;
+        }
+
+        public void ResetForQuickRestart()
+        {
+            RewardStealthHelper.ClearAllRemoteStealth();
+
+            foreach (var kv in spawnedPlayers.ToList())
+            {
+                try
+                {
+                    var netPlayer = kv.Value;
+                    if (netPlayer == null)
+                    {
+                        continue;
+                    }
+
+                    var go = netPlayer.gameObject;
+                    if (go != null)
+                    {
+                        GameObject.Destroy(go);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning($"Could not destroy spawned player {kv.Key} during quick restart: {ex.Message}");
+                }
+            }
+
+            spawnedPlayers.Clear();
+            projectileToSpawnQueue.Clear();
+            getNetplayerPositionQueue.Clear();
+            getNetplayerPositionRequestQueue.Clear();
+            ResetStalePositionRequestDiagnostics();
+
+            foreach (var kv in playerInventories.ToList())
+            {
+                try
+                {
+                    kv.Value?.Cleanup();
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning($"Could not clean up inventory for player {kv.Key} during quick restart: {ex.Message}");
+                }
+            }
+
+            playerInventories.Clear();
+            missingPlayerReports.Clear();
+
+            foreach (var p in players.Values)
+            {
+                p.Hp = p.MaxHp > 0 ? p.MaxHp : 100u;
+                p.Shield = 0;
+                p.IsReady = false;
+                p.Inventory = new InventoryInfo();
+            }
+        }
+
+        public void MigratePlayerId(uint oldConnectionId, uint newConnectionId)
+        {
+            if (oldConnectionId == newConnectionId)
+            {
+                return;
+            }
+
+            if (players.TryRemove(oldConnectionId, out var existing))
+            {
+                existing.ConnectionId = newConnectionId;
+                existing.IsReady = false;
+                players[newConnectionId] = existing;
+            }
+
+            if (spawnedPlayers.TryRemove(oldConnectionId, out var oldNetPlayer) && oldNetPlayer != null)
+            {
+                try
+                {
+                    if (oldNetPlayer.gameObject != null)
+                    {
+                        GameObject.Destroy(oldNetPlayer.gameObject);
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            if (playerInventories.TryRemove(oldConnectionId, out var inv) && inv != null)
+            {
+                playerInventories[newConnectionId] = inv;
+            }
+
+            try
+            {
+                Plugin.Instance?.NetPlayersDisplayer?.RemovePlayer(oldConnectionId);
+            }
+            catch
+            {
+            }
+        }
+
+        public void SyncRosterFromRejoin(List<Player> roster, uint localConnId)
+        {
+            localConnectionId = localConnId;
+            isLocalPlayerSet = localConnId != 0;
+            hasSelectedCharacter = true;
+
+            if (roster == null)
+            {
+                return;
+            }
+
+            var keepIds = new HashSet<uint>();
+            foreach (var r in roster)
+            {
+                if (r == null)
+                {
+                    continue;
+                }
+
+                keepIds.Add(r.ConnectionId);
+                players[r.ConnectionId] = new Player
+                {
+                    ConnectionId = r.ConnectionId,
+                    IsHost = r.IsHost,
+                    Character = r.Character,
+                    Skin = r.Skin ?? string.Empty,
+                    Hat = r.Hat,
+                    IsReady = r.IsReady,
+                    Name = r.Name ?? $"Player {r.ConnectionId}",
+                    Hp = r.Hp,
+                    MaxHp = r.MaxHp > 0 ? r.MaxHp : 100u,
+                    Shield = r.Shield,
+                    MaxShield = r.MaxShield,
+                    Inventory = r.Inventory ?? new InventoryInfo()
+                };
+            }
+
+            foreach (var existingId in players.Keys.ToList())
+            {
+                if (!keepIds.Contains(existingId))
+                {
+                    players.TryRemove(existingId, out _);
+                }
+            }
         }
 
         public void SetSeed(int seed)

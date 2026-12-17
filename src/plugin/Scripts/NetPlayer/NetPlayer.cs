@@ -53,6 +53,7 @@ namespace OmniBonk.Scripts.NetPlayer
         private GameObject nameplate;
         private TextMeshProUGUI nameplateText;
         private bool isDead;
+        private bool isInStasis;
         private const float NAMEPLATE_MAX_DISTANCE = 100f;
         private const float NAMEPLATE_Y_OFFSET = 5.0f;
 
@@ -70,7 +71,7 @@ namespace OmniBonk.Scripts.NetPlayer
             UpdateNameplateText();
             UpdateNameplateRotation();
 
-            if (isDead)
+            if (isDead || isInStasis)
             {
                 return;
             }
@@ -115,7 +116,7 @@ namespace OmniBonk.Scripts.NetPlayer
                 return;
             }
 
-            if (isDead)
+            if (isDead || isInStasis)
             {
                 return;
             }
@@ -768,8 +769,40 @@ namespace OmniBonk.Scripts.NetPlayer
         public void Respawn(Vector3 position)
         {
             isDead = false;
-            Model.SetActive(true);
+            if (!isInStasis)
+            {
+                Model.SetActive(true);
+            }
             Model.transform.position = position;
+        }
+
+        public bool IsInStasis => isInStasis;
+
+        public void SetStasis(bool inStasis)
+        {
+            isInStasis = inStasis;
+            if (Model != null)
+            {
+                Model.SetActive(!inStasis && !isDead);
+            }
+
+            if (nameplate != null)
+            {
+                nameplate.SetActive(!inStasis);
+            }
+
+            if (minimapIcon != null)
+            {
+                minimapIcon.SetActive(!inStasis);
+            }
+
+            foreach (var constantAttack in constantAttacks.Values)
+            {
+                if (constantAttack != null)
+                {
+                    constantAttack.gameObject.SetActive(!inStasis && !isDead);
+                }
+            }
         }
     }
 }

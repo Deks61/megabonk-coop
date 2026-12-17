@@ -1,4 +1,5 @@
 using HarmonyLib;
+using OmniBonk.Scripts.Modal;
 using OmniBonk.Services;
 using Microsoft.Extensions.DependencyInjection;
 using TMPro;
@@ -16,22 +17,32 @@ namespace OmniBonk.Patches
         [HarmonyPatch("Start")]
         public static void Start_Postfix(DeathStatsUi __instance)
         {
-            if (!synchronizationService.HasNetplaySessionInitialized() || !endlessRunService.Active)
+            if (!synchronizationService.HasNetplaySessionInitialized())
             {
                 return;
             }
 
-            // Start (0x180532DE0) writes t_gold per Ghidra, whose names can be off by a slot (t_stats 0x20, t_gold 0x28).
-            var text = PickSummaryText(__instance.t_gold) ?? PickSummaryText(__instance.t_stats);
-            if (text == null)
+            if (endlessRunService.Active)
             {
-                Plugin.Log.LogWarning("[endless] End screen has no summary text; rooms survived not shown.");
-                return;
+                // Start (0x180532DE0) writes t_gold per Ghidra, whose names can be off by a slot (t_stats 0x20, t_gold 0x28).
+                var text = PickSummaryText(__instance.t_gold) ?? PickSummaryText(__instance.t_stats);
+                if (text == null)
+                {
+                    Plugin.Log.LogWarning("[endless] End screen has no summary text; rooms survived not shown.");
+                }
+                else
+                {
+                    var current = text.text;
+                    var separator = current.EndsWith("\n") ? "" : "\n";
+                    text.text = $"{current}{separator}Rooms: {endlessRunService.Transitions} / Loops: {endlessRunService.CompletedLoops}\n";
+                }
             }
 
-            var current = text.text;
-            var separator = current.EndsWith("\n") ? "" : "\n";
-            text.text = $"{current}{separator}Rooms: {endlessRunService.Transitions} / Loops: {endlessRunService.CompletedLoops}\n";
+            if (__instance != null && __instance.gameObject.GetComponent<TeamRunSummaryPanel>() == null)
+            {
+                var panel = __instance.gameObject.AddComponent<TeamRunSummaryPanel>();
+                panel.SetFontSource(__instance.t_stats ?? __instance.t_characterName ?? __instance.t_gold);
+            }
         }
 
         private static TextMeshProUGUI PickSummaryText(TextMeshProUGUI text)

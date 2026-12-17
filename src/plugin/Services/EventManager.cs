@@ -91,6 +91,13 @@ namespace OmniBonk.Services
         private static event Action<GoldChanged> GoldChangedEvents;
         private static event Action<PlayerStealthChanged> PlayerStealthChangedEvents;
         private static event Action<StageTimerSync> StageTimerSyncEvents;
+        private static event Action<WorldPingPlaced> WorldPingPlacedEvents;
+        private static event Action<TeamRunSummaryBroadcast> TeamRunSummaryBroadcastEvents;
+        private static event Action<QuickRestartRequested> QuickRestartRequestedEvents;
+        private static event Action<TeamPauseStateChanged> TeamPauseStateChangedEvents;
+        private static event Action<PlayerProgressCheckpoint> PlayerProgressCheckpointEvents;
+        private static event Action<PlayerEnteredStasis> PlayerEnteredStasisEvents;
+        private static event Action<PlayerRejoinedFromStasis> PlayerRejoinedFromStasisEvents;
 
         public static void OnSpawnedObject(SpawnedObject spawnedObject)
         {
@@ -1152,6 +1159,107 @@ namespace OmniBonk.Services
             MainThreadDispatcher.Enqueue(() =>
             {
                 StageTimerSyncEvents?.Invoke(stageTimerSync);
+            });
+        }
+
+        public static void SubscribeWorldPingPlacedEvents(Action<WorldPingPlaced> action)
+        {
+            WorldPingPlacedEvents += action;
+        }
+
+        public static void UnsubscribeWorldPingPlacedEvents(Action<WorldPingPlaced> action)
+        {
+            WorldPingPlacedEvents -= action;
+        }
+
+        public static void OnWorldPingPlaced(WorldPingPlaced ping)
+        {
+            MainThreadDispatcher.Enqueue(() =>
+            {
+                WorldPingPlacedEvents?.Invoke(ping);
+            });
+        }
+
+        public static void SubscribeTeamRunSummaryBroadcastEvents(Action<TeamRunSummaryBroadcast> action)
+        {
+            TeamRunSummaryBroadcastEvents += action;
+        }
+
+        public static void UnsubscribeTeamRunSummaryBroadcastEvents(Action<TeamRunSummaryBroadcast> action)
+        {
+            TeamRunSummaryBroadcastEvents -= action;
+        }
+
+        public static void OnTeamRunSummaryBroadcast(TeamRunSummaryBroadcast summary)
+        {
+            MainThreadDispatcher.Enqueue(() =>
+            {
+                TeamRunSummaryBroadcastEvents?.Invoke(summary);
+            });
+        }
+
+        public static void SubscribeQuickRestartRequestedEvents(Action<QuickRestartRequested> action)
+        {
+            QuickRestartRequestedEvents += action;
+        }
+
+        public static void OnQuickRestartRequested(QuickRestartRequested message)
+        {
+            MainThreadDispatcher.Enqueue(() =>
+            {
+                QuickRestartRequestedEvents?.Invoke(message);
+            });
+        }
+
+        public static void SubscribeTeamPauseStateChangedEvents(Action<TeamPauseStateChanged> action)
+        {
+            TeamPauseStateChangedEvents += action;
+        }
+
+        public static void OnTeamPauseStateChanged(TeamPauseStateChanged message)
+        {
+            MainThreadDispatcher.Enqueue(() =>
+            {
+                TeamPauseStateChangedEvents?.Invoke(message);
+            });
+        }
+
+        public static void SubscribePlayerProgressCheckpointEvents(Action<PlayerProgressCheckpoint> action)
+        {
+            PlayerProgressCheckpointEvents += action;
+        }
+
+        public static void OnPlayerProgressCheckpoint(PlayerProgressCheckpoint message)
+        {
+            MainThreadDispatcher.Enqueue(() =>
+            {
+                PlayerProgressCheckpointEvents?.Invoke(message);
+            });
+        }
+
+        public static void SubscribePlayerEnteredStasisEvents(Action<PlayerEnteredStasis> action)
+        {
+            PlayerEnteredStasisEvents += action;
+        }
+
+        public static void OnPlayerEnteredStasis(PlayerEnteredStasis message)
+        {
+            MainThreadDispatcher.Enqueue(() =>
+            {
+                PlayerEnteredStasisEvents?.Invoke(message);
+            });
+        }
+
+        public static void SubscribePlayerRejoinedFromStasisEvents(Action<PlayerRejoinedFromStasis> action)
+        {
+            PlayerRejoinedFromStasisEvents += action;
+        }
+
+        public static void OnPlayerRejoinedFromStasis(PlayerRejoinedFromStasis message)
+        {
+            MainThreadDispatcher.Enqueue(() =>
+            {
+                PlayerRejoinedFromStasisEvents?.Invoke(message);
             });
         }
     }

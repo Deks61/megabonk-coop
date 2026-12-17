@@ -24,6 +24,8 @@ namespace OmniBonk.Scripts.Modal
 
         private INetplaySessionService sessionService;
 
+        private IDiscordRichPresenceService discordRichPresenceService;
+
         /// <summary>Null when Steam is unavailable.</summary>
         private ISteamAvatarService avatarService;
 
@@ -75,7 +77,9 @@ namespace OmniBonk.Scripts.Modal
         private bool warnedAboutButtonOverflow;
 
         private CustomButton inviteButton;
+        private GameObject copyRow;
         private CustomButton copyCodeButton;
+        private CustomButton copyLinkButton;
         private CustomButton joinFromClipboardButton;
         private CustomButton stopButton;
 
@@ -188,6 +192,7 @@ namespace OmniBonk.Scripts.Modal
             uiAssetService = Plugin.Services.GetService<IUiAssetService>();
             sessionService = Plugin.Services.GetService<INetplaySessionService>();
             avatarService = Plugin.Services.GetService<ISteamAvatarService>();
+            discordRichPresenceService = Plugin.Services.GetService<IDiscordRichPresenceService>();
 
             // Unconditional on purpose: tells "never ran" from "ran but invisible".
             Plugin.Log.LogInfo(
@@ -396,7 +401,24 @@ namespace OmniBonk.Scripts.Modal
 
             inviteButton = CreateButton("InviteButton", "Invite", OnInviteClicked);
 
-            copyCodeButton = CreateButton("CopyCodeButton", "Copy Code", OnCopyCodeClicked);
+            copyRow = new GameObject("CopyRow");
+            copyRow.transform.SetParent(buttonContainer, false);
+            var copyRowRect = copyRow.AddComponent<RectTransform>();
+            copyRowRect.anchorMin = new Vector2(0.5f, 0.5f);
+            copyRowRect.anchorMax = new Vector2(0.5f, 0.5f);
+            copyRowRect.pivot = new Vector2(0.5f, 0.5f);
+            copyRowRect.sizeDelta = new Vector2(430f, 52f);
+
+            var copyRowLayout = copyRow.AddComponent<LayoutElement>();
+            copyRowLayout.preferredWidth = 430f;
+            copyRowLayout.preferredHeight = 52f;
+            copyRowLayout.minHeight = 52f;
+            copyRowLayout.flexibleHeight = 0f;
+
+            copyCodeButton = CreateButton("CopyCodeButton", "Copy Code", OnCopyCodeClicked, copyRow.transform);
+            copyLinkButton = CreateButton("CopyLinkButton", "Copy Link", OnCopyLinkClicked, copyRow.transform);
+            LayoutCopyRowButtons();
+
             joinFromClipboardButton = CreateButton("JoinClipboardButton", "Join Code", OnJoinFromClipboardClicked);
 
             // No Quickplay button on purpose: docs/ui/05-drop-the-netplay-menu.md.
@@ -473,8 +495,14 @@ namespace OmniBonk.Scripts.Modal
             // Joining elsewhere is offered while alone: the panel hosts immediately, so !inLobby is rare.
             var alone = !inLobby || members.Count <= 1;
 
+            var canCopy = inLobby && !string.IsNullOrEmpty(code);
             SetButtonVisible(inviteButton, inLobby && lobbyViewService.CanInvite);
-            SetButtonVisible(copyCodeButton, inLobby && !string.IsNullOrEmpty(code));
+            if (copyRow != null && copyRow.activeSelf != canCopy)
+            {
+                copyRow.SetActive(canCopy);
+            }
+            SetButtonVisible(copyCodeButton, canCopy);
+            SetButtonVisible(copyLinkButton, canCopy);
             SetButtonVisible(joinFromClipboardButton, alone);
 
             // Always shown: after a failed host it is the only way back to the menu.
@@ -509,6 +537,14 @@ namespace OmniBonk.Scripts.Modal
             lobbyWindow?.FindAllButtonsInWindow();
 
             WarnIfButtonColumnOverflows();
+
+            var mismatch = lobbyViewService.ConsumeLastVersionMismatch();
+            if (mismatch != null)
+            {
+                VersionMismatchModal.Show(mismatch);
+            }
+
+            discordRichPresenceService?.RefreshFromMainThread();
         }
 
         /// <summary>Netplay settings as label-carrying toggle buttons, replacing the member list.</summary>
@@ -532,7 +568,12 @@ namespace OmniBonk.Scripts.Modal
             SetOptionsColumnLayout(true);
 
             SetButtonVisible(inviteButton, false);
+            if (copyRow != null && copyRow.activeSelf)
+            {
+                copyRow.SetActive(false);
+            }
             SetButtonVisible(copyCodeButton, false);
+            SetButtonVisible(copyLinkButton, false);
             SetButtonVisible(joinFromClipboardButton, false);
             SetButtonVisible(leaveLobbyButton, false);
             SetButtonVisible(readyButton, false);
@@ -1036,6 +1077,29 @@ namespace OmniBonk.Scripts.Modal
             }
         }
 
+        private void OnCopyLinkClicked()
+        {
+            PlaySelectSfx();
+
+            var code = lobbyViewService?.LobbyCode;
+            if (string.IsNullOrEmpty(code))
+            {
+                SetStatusText("No lobby code to copy");
+                return;
+            }
+
+            try
+            {
+                GUIUtility.systemCopyBuffer = $"megabonkcoop://join/{code}";
+                SetStatusText("Invite link copied");
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogWarning($"[lobby] Could not copy the invite link: {ex.GetType().Name}: {ex.Message}");
+                SetStatusText("Could not access the clipboard");
+            }
+        }
+
 #if DEBUG
         /// <summary>Test harness only: checks the lobby code survives a clipboard round trip.</summary>
         internal void TestClipboardRoundTrip()
@@ -1073,14 +1137,57 @@ namespace OmniBonk.Scripts.Modal
                 return;
             }
 
-            var code = clipboard?.Trim().ToUpperInvariant();
-            if (string.IsNullOrWhiteSpace(code))
+            if (!TryExtractJoinCodeFromClipboard(clipboard, out var code, out var parseError))
             {
-                SetStatusText("Clipboard is empty");
+                SetStatusText(parseError);
                 return;
             }
 
             OnJoinRequested?.Invoke(code);
+        }
+
+        private static bool TryExtractJoinCodeFromClipboard(string raw, out string code, out string error)
+        {
+            code = string.Empty;
+            error = string.Empty;
+
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                error = "Clipboard is empty";
+                return false;
+            }
+
+            var trimmed = raw.Trim().Trim('"').Trim();
+            if (trimmed.StartsWith("megabonkcoop://", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri)
+                    || !string.Equals(uri.Scheme, "megabonkcoop", StringComparison.OrdinalIgnoreCase)
+                    || !string.Equals(uri.Host, "join", StringComparison.OrdinalIgnoreCase))
+                {
+                    error = "Invalid invite link";
+                    return false;
+                }
+
+                var path = uri.AbsolutePath.Trim('/');
+                if (string.IsNullOrWhiteSpace(path) || path.Contains('/'))
+                {
+                    error = "Invite link is missing a lobby code";
+                    return false;
+                }
+
+                var decoded = Uri.UnescapeDataString(path).Trim().ToUpperInvariant();
+                if (string.IsNullOrWhiteSpace(decoded))
+                {
+                    error = "Invite link is missing a lobby code";
+                    return false;
+                }
+
+                code = decoded;
+                return true;
+            }
+
+            code = trimmed.ToUpperInvariant();
+            return true;
         }
 
         private void OnStopClicked()
@@ -1126,8 +1233,18 @@ namespace OmniBonk.Scripts.Modal
             advance?.Invoke();
         }
 
+        internal void CloseForRejoin()
+        {
+            Close();
+        }
+
         private void Close()
         {
+            if (ReferenceEquals(Current, this))
+            {
+                Current = null;
+            }
+
             var closed = OnClosed;
 
             // Cleared first: a callback that reopens the panel must not re-enter this one.
@@ -1135,6 +1252,7 @@ namespace OmniBonk.Scripts.Modal
 
             DestroyUi();
             Destroy(gameObject);
+            discordRichPresenceService?.RefreshFromMainThread();
             closed?.Invoke();
         }
 
@@ -1272,6 +1390,80 @@ namespace OmniBonk.Scripts.Modal
             wrapper.t_text.ForceMeshUpdate(false, false);
             LayoutRebuilder.ForceRebuildLayoutImmediate(textRect);
             wrapper.Refresh();
+        }
+
+        private void LayoutCopyRowButtons()
+        {
+            const float maxSingleWidth = 205f;
+            const float gap = 12f;
+            const float rowHeight = 52f;
+
+            var leftWidth = ConstrainCopyButtonWidth(copyCodeButton, maxSingleWidth, rowHeight);
+            var rightWidth = ConstrainCopyButtonWidth(copyLinkButton, maxSingleWidth, rowHeight);
+
+            var leftCenterX = -(rightWidth + gap) * 0.5f;
+            var rightCenterX = (leftWidth + gap) * 0.5f;
+
+            PositionCopyButton(copyCodeButton, leftCenterX, leftWidth, rowHeight);
+            PositionCopyButton(copyLinkButton, rightCenterX, rightWidth, rowHeight);
+        }
+
+        private static float ConstrainCopyButtonWidth(CustomButton button, float maxWidth, float height)
+        {
+            if (button == null)
+            {
+                return maxWidth;
+            }
+
+            var wrapper = button.gameObject.GetComponent<ButtonTextWrapper>();
+            if (wrapper != null && wrapper.t_text != null)
+            {
+                wrapper.t_text.fontSize = 24f;
+                wrapper.paddingY = ButtonLabelPaddingY;
+                var preferred = wrapper.t_text.GetPreferredValues(wrapper.t_text.text);
+                var textWidth = Mathf.Min(preferred.x, maxWidth - 28f);
+                var textRect = wrapper.t_text.rectTransform;
+                if (textRect != null && textWidth > 0f)
+                {
+                    textRect.sizeDelta = new Vector2(textWidth, ButtonLabelHeight);
+                }
+                wrapper.t_text.ForceMeshUpdate(false, false);
+                if (textRect != null)
+                {
+                    LayoutRebuilder.ForceRebuildLayoutImmediate(textRect);
+                }
+                wrapper.Refresh();
+            }
+
+            var rect = button.GetComponent<RectTransform>();
+            if (rect == null)
+            {
+                return maxWidth;
+            }
+
+            var width = Mathf.Clamp(rect.sizeDelta.x, 150f, maxWidth);
+            rect.sizeDelta = new Vector2(width, height);
+            return width;
+        }
+
+        private static void PositionCopyButton(CustomButton button, float centerX, float width, float height)
+        {
+            if (button == null)
+            {
+                return;
+            }
+
+            var rect = button.GetComponent<RectTransform>();
+            if (rect == null)
+            {
+                return;
+            }
+
+            rect.anchorMin = new Vector2(0.5f, 0.5f);
+            rect.anchorMax = new Vector2(0.5f, 0.5f);
+            rect.pivot = new Vector2(0.5f, 0.5f);
+            rect.sizeDelta = new Vector2(width, height);
+            rect.anchoredPosition = new Vector2(centerX, 0f);
         }
 
         private static void SetButtonInteractable(MyButtonNormal button, bool interactable)

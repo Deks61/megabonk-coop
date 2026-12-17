@@ -33,6 +33,10 @@ namespace OmniBonk.Services
 
         bool TakeGraveyardActivation(out EndlessRoom room);
 
+        void RestoreStasisState(bool active, int transitions, int completedLoops);
+
+        void SendCurrentPlansToClient(uint connectionId);
+
         void Reset();
     }
 
@@ -259,6 +263,23 @@ namespace OmniBonk.Services
 
             graveyardActivationPending = false;
             return Active;
+        }
+
+        public void RestoreStasisState(bool active, int transitions, int completedLoops)
+        {
+            Active = active;
+            this.transitions = System.Math.Max(0, transitions);
+            CompletedLoops = System.Math.Max(0, completedLoops);
+        }
+
+        public void SendCurrentPlansToClient(uint connectionId)
+        {
+            foreach (var kv in planned)
+            {
+                transport.SendToClient(
+                    connectionId,
+                    new EndlessNextRoom { Sequence = kv.Key, Room = (int)kv.Value.Room });
+            }
         }
 
         public void Reset() => Clear();

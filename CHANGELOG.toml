@@ -7,6 +7,19 @@
 #     "Change 2 description",
 # ]
 
+[version."1.3.0"]
+changes = [
+    "Added Free-Fly Ghost Scout camera when dead (WASD/Space/Ctrl + Shift boost, LMB/RMB jump to allies, live minimap & fog reveal).",
+    "Added contextual 3D World Pings (MMB or G) for both alive players and ghosts: auto-detects chests, shrines, bosses, coffins, vendors, and terrain with 3D beam, distance badge, minimap arrow, and audio cue.",
+    "Added Team Run Summary screen at end of run (Tab to toggle) with total damage, boss damage, kills, deaths, revives, loot, and MVP / fun titles.",
+    "Added Host Quick Restart from the pause menu or end-of-run summary without recreating the lobby.",
+    "Added Smart Team Pause (F9 or Pause menu button) synced across all peers and integrated with the anti-pause watchdog.",
+    "Added Rejoin via Stasis: disconnected players enter invulnerable stasis (host stays in run) and reconnect right next to the host with their level, XP, gold, weapons, tomes, and items restored.",
+    "Added Lobby Version Mismatch modal with one-click update via LauncherMBC and Invite/Copy Link support (megabonkcoop://join/...).",
+    "Added built-in Discord Rich Presence via native IPC (stage status, party size, and Join Co-op button).",
+    "Bumped network Protocol.Version to 3.",
+]
+
 [version."1.0.2"]
 changes = [
     "Reward UIs (level-ups, chests, shrines, merchants, microwaves) no longer pause the world during co-op.",

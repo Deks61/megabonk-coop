@@ -46,12 +46,8 @@ namespace OmniBonk.Patches.Enemies
                 return false;
             }
 
-            if (!synchronizationService.IsSharedExperienceEnabled())
-            {
-                return false;
-            }
-
-            return MyTime.paused;
+            var teamPauseService = Plugin.Services?.GetService<ITeamPauseService>();
+            return MyTime.paused || (teamPauseService?.IsTeamPaused ?? false);
         }
 
         private static int suppressedSinceReport = 0;

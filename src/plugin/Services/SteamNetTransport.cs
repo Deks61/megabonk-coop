@@ -438,11 +438,13 @@ namespace OmniBonk.Services
             // Client speaks first. Reliable: one-shot that everything else is gated behind.
             if (isHost == false)
             {
+                var token = Plugin.Services?.GetService<IPlayerStasisService>()?.LocalReconnectToken ?? string.Empty;
                 SendToHost(new Introduced
                 {
                     ConnectionId = selfConnectionId,
                     Name = Configuration.ModConfig.PlayerName.Value,
                     IsHost = false,
+                    ReconnectToken = token,
                 }, NetDelivery.ReliableOrdered);
             }
         }
@@ -489,15 +491,39 @@ namespace OmniBonk.Services
                 return;
             }
 
-            // Only the host announces departures.
+            // Only the host announces departures (or enters peer into stasis during an active run).
             if (isHost == true)
             {
-                var departure = new PlayerDisconnected { ConnectionId = introduction.ConnectionId };
-                EventManager.OnPlayerDisconnected(departure);
-                SendToAllClients(departure, NetDelivery.ReliableOrdered);
+                var sync = Plugin.Services?.GetService<ISynchronizationService>();
+                var stasisEnabled = Plugin.Services?.GetService<IPlayerStasisService>()?.IsStasisEnabled ?? true;
+                if (stasisEnabled && sync != null && (sync.HasNetplaySessionStarted() || sync.IsLoadingNextLevel()))
+                {
+                    sync.OnPeerEnteredStasis(
+                        change.RemoteSteamId.ToString(),
+                        introduction.ConnectionId,
+                        introduction.Name);
+                }
+                else
+                {
+                    var departure = new PlayerDisconnected { ConnectionId = introduction.ConnectionId };
+                    EventManager.OnPlayerDisconnected(departure);
+                    SendToAllClients(departure, NetDelivery.ReliableOrdered);
+                }
             }
 
+            CheckHostEmptyLobbyExit(introduction.Name);
+        }
+
+        public void CheckHostEmptyLobbyExit(string lastPlayerName)
+        {
+            if (isHost != true)
+            {
+                return;
+            }
+
+            var hasStasis = Plugin.Services?.GetService<IPlayerStasisService>()?.HasActiveStasisPlayers() ?? false;
             if (peerIntroductions.Count == 0
+                && !hasStasis
                 && (Plugin.Instance.Mode.Mode == Common.Models.NetworkModeType.Random
                     || Plugin.Instance.Mode.Mode == Common.Models.NetworkModeType.Friendlies
                         && GameManager.Instance?.player != null))
@@ -505,7 +531,7 @@ namespace OmniBonk.Services
                 Plugin.StartNotification(
                     ("OmniBonk", "AllPlayerDisconnected"),
                     ("OmniBonk", "AllPlayerDisconnected_Description"),
-                    [introduction.Name],
+                    [string.IsNullOrWhiteSpace(lastPlayerName) ? "Player" : lastPlayerName],
                     AudioManager.Instance.uiAbort,
                     item: EItem.BobDead);
 
@@ -805,7 +831,57 @@ namespace OmniBonk.Services
                 return;
             }
 
-            if (!peerIntroductions.TryAdd(peerHandle, new PeerIntroduction(introduced.Name, introduced.ConnectionId, introduced.IsHost)))
+            if (isHost == true)
+            {
+                var sync = Plugin.Services?.GetService<ISynchronizationService>();
+                var stasisService = Plugin.Services?.GetService<IPlayerStasisService>();
+                var runActive = sync != null && (sync.HasNetplaySessionStarted() || sync.IsLoadingNextLevel());
+
+                if (runActive)
+                {
+                    if (stasisService != null && stasisService.TryConsumeForRejoin(steamId.ToString(), out var stasisRecord))
+                    {
+                        if (!peerIntroductions.TryAdd(
+                            peerHandle,
+                            new PeerIntroduction(introduced.Name, introduced.ConnectionId, introduced.IsHost, hasSelected: true)
+                            {
+                                ReconnectToken = introduced.ReconnectToken ?? string.Empty
+                            }))
+                        {
+                            Plugin.Log.LogWarning($"[steam-net] Duplicate rejoin introduction from {steamId}, ignoring.");
+                            return;
+                        }
+
+                        AssignConnectionId(peerHandle, introduced.ConnectionId);
+
+                        Plugin.Log.LogInfo(
+                            $"[steam-net] [stasis] {introduced.Name} rejoining as {introduced.ConnectionId} "
+                            + $"(previous {stasisRecord.OriginalConnectionId}).");
+
+                        SendToClient(introduced.ConnectionId, new Introduced
+                        {
+                            ConnectionId = selfConnectionId,
+                            Name = Configuration.ModConfig.PlayerName.Value,
+                            IsHost = true,
+                            ReconnectToken = stasisService.LocalReconnectToken,
+                        });
+
+                        sync.HandleSteamStasisRejoin(introduced, stasisRecord);
+                        return;
+                    }
+
+                    Plugin.Log.LogWarning($"[steam-net] Rejecting non-stasis mid-run connection from {steamId} ({introduced.Name}).");
+                    CloseRaw(peerHandle, SteamNetEndReason.ProtocolMismatch, "run already in progress");
+                    return;
+                }
+            }
+
+            if (!peerIntroductions.TryAdd(
+                peerHandle,
+                new PeerIntroduction(introduced.Name, introduced.ConnectionId, introduced.IsHost)
+                {
+                    ReconnectToken = introduced.ReconnectToken ?? string.Empty
+                }))
             {
                 Plugin.Log.LogWarning($"[steam-net] Duplicate introduction from {steamId}, ignoring.");
                 return;
@@ -848,6 +924,7 @@ namespace OmniBonk.Services
                 ConnectionId = selfConnectionId,
                 Name = Configuration.ModConfig.PlayerName.Value,
                 IsHost = true,
+                ReconnectToken = Plugin.Services?.GetService<IPlayerStasisService>()?.LocalReconnectToken ?? string.Empty,
             });
         }
 
