@@ -4,7 +4,6 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -17,14 +16,13 @@ namespace OmniBonk.Common.Audio8Bit
 
         private static readonly HashSet<string> SupportedExtensionsSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            ".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac", ".wma", ".mid", ".midi"
+            ".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac", ".wma"
         };
 
         private static readonly JsonSerializerOptions ManifestJsonOptions = new JsonSerializerOptions
         {
             WriteIndented = true,
-            PropertyNameCaseInsensitive = true,
-            Converters = { new JsonStringEnumConverter(namingPolicy: null, allowIntegerValues: true) }
+            PropertyNameCaseInsensitive = true
         };
 
         private readonly object _manifestLock = new object();
@@ -151,18 +149,19 @@ namespace OmniBonk.Common.Audio8Bit
                 {
                     string fileName = Path.GetFileName(fullPath);
                     string sha256 = ComputeFileSha256Hex(fullPath);
+                    string expectedCache = BuildCacheFileName(sha256);
 
                     if (existingByFileName.TryGetValue(fileName, out var existing))
                     {
-                        string expectedCache = BuildCacheFileName(sha256, existing.Preset);
                         bool hashChanged = !string.Equals(existing.SourceSha256, sha256, StringComparison.OrdinalIgnoreCase);
+                        bool cacheChanged = !string.Equals(existing.CachedWavFileName, expectedCache, StringComparison.OrdinalIgnoreCase);
 
                         existing.Id = string.IsNullOrWhiteSpace(existing.Id) ? BuildTrackId(fileName, sha256) : existing.Id;
                         existing.SourceFileName = fileName;
                         existing.DisplayName = string.IsNullOrWhiteSpace(existing.DisplayName) ? DeriveDisplayName(fileName) : existing.DisplayName;
                         existing.SourceSha256 = sha256;
                         existing.CachedWavFileName = expectedCache;
-                        if (hashChanged)
+                        if (hashChanged || cacheChanged)
                         {
                             existing.DurationSeconds = 0.0;
                         }
@@ -172,22 +171,19 @@ namespace OmniBonk.Common.Audio8Bit
                     }
                     else
                     {
-                        ChiptunePreset preset = manifest.DefaultPreset;
-                        string cacheName = BuildCacheFileName(sha256, preset);
                         var entry = new CustomTrackEntry
                         {
                             Id = BuildTrackId(fileName, sha256),
                             SourceFileName = fileName,
                             DisplayName = DeriveDisplayName(fileName),
-                            Preset = preset,
                             SourceSha256 = sha256,
-                            CachedWavFileName = cacheName,
+                            CachedWavFileName = expectedCache,
                             DurationSeconds = 0.0,
                             Enabled = true
                         };
 
                         reconciledTracks.Add(entry);
-                        expectedCacheNames.Add(cacheName);
+                        expectedCacheNames.Add(expectedCache);
                     }
                 }
 
@@ -211,14 +207,14 @@ namespace OmniBonk.Common.Audio8Bit
                 entry.SourceSha256 = ComputeFileSha256Hex(sourcePath);
             }
 
-            string fileName = BuildCacheFileName(entry.SourceSha256, entry.Preset);
+            string fileName = BuildCacheFileName(entry.SourceSha256);
             entry.CachedWavFileName = fileName;
             return Path.Combine(CacheDirectory, fileName);
         }
 
-        public string GetCacheFilePath(string sourceSha256, ChiptunePreset preset)
+        public string GetCacheFilePath(string sourceSha256)
         {
-            return Path.Combine(CacheDirectory, BuildCacheFileName(sourceSha256, preset));
+            return Path.Combine(CacheDirectory, BuildCacheFileName(sourceSha256));
         }
 
         public string EnsureConverted(CustomTrackEntry entry, CancellationToken ct = default)
@@ -238,7 +234,7 @@ namespace OmniBonk.Common.Audio8Bit
             string currentSha = ComputeFileSha256Hex(sourcePath);
             entry.SourceSha256 = currentSha;
 
-            string cacheFileName = BuildCacheFileName(currentSha, entry.Preset);
+            string cacheFileName = BuildCacheFileName(currentSha);
             entry.CachedWavFileName = cacheFileName;
             string cachePath = Path.Combine(CacheDirectory, cacheFileName);
 
@@ -253,7 +249,7 @@ namespace OmniBonk.Common.Audio8Bit
             }
 
             ct.ThrowIfCancellationRequested();
-            double duration = ConvertFileToChiptuneWav(sourcePath, cachePath, entry.Preset, ct);
+            double duration = ConvertFileToOriginalWav(sourcePath, cachePath, ct);
             entry.DurationSeconds = duration;
 
             lock (_manifestLock)
@@ -264,7 +260,6 @@ namespace OmniBonk.Common.Audio8Bit
                 if (target != null)
                 {
                     target.SourceSha256 = entry.SourceSha256;
-                    target.Preset = entry.Preset;
                     target.CachedWavFileName = entry.CachedWavFileName;
                     target.DurationSeconds = entry.DurationSeconds;
                     SaveManifest(manifest);
@@ -284,7 +279,7 @@ namespace OmniBonk.Common.Audio8Bit
             return Task.Run(() => EnsureConverted(entry, ct), ct);
         }
 
-        public static string BuildCacheFileName(string sourceSha256, ChiptunePreset preset)
+        public static string BuildCacheFileName(string sourceSha256)
         {
             if (string.IsNullOrWhiteSpace(sourceSha256))
             {
@@ -293,7 +288,7 @@ namespace OmniBonk.Common.Audio8Bit
 
             string normalized = sourceSha256.Trim().ToLowerInvariant();
             string sha12 = normalized.Length >= 12 ? normalized.Substring(0, 12) : normalized;
-            return $"{sha12}_{preset.ToCacheToken()}.wav";
+            return $"{sha12}_orig.wav";
         }
 
         public static string ComputeFileSha256Hex(string filePath)
@@ -320,21 +315,20 @@ namespace OmniBonk.Common.Audio8Bit
             return name.Replace('_', ' ').Trim();
         }
 
-        public static AudioBuffer DecodeToMono(string filePath, int targetSampleRate = PolyphonicAudioAnalyzer.AnalysisSampleRate)
+        public static float[] DecodeToStereo(string filePath, int targetSampleRate = WavAudioCodec.CanonicalSampleRate)
         {
             string ext = Path.GetExtension(filePath);
             if (string.Equals(ext, ".wav", StringComparison.OrdinalIgnoreCase))
             {
-                return WavAudioCodec.ReadMono(filePath, targetSampleRate);
+                return WavAudioCodec.ReadStereoResampled(filePath, targetSampleRate);
             }
 
-            return MediaFoundationDecoder.DecodeToMono(filePath, targetSampleRate);
+            return MediaFoundationDecoder.DecodeToStereo(filePath, targetSampleRate);
         }
 
-        public static double ConvertFileToChiptuneWav(
+        public static double ConvertFileToOriginalWav(
             string sourcePath,
-            string destinationWavPath,
-            ChiptunePreset preset,
+            string cacheWavPath,
             CancellationToken ct = default)
         {
             if (string.IsNullOrWhiteSpace(sourcePath))
@@ -342,44 +336,21 @@ namespace OmniBonk.Common.Audio8Bit
                 throw new ArgumentException("Source path cannot be null or whitespace.", nameof(sourcePath));
             }
 
-            if (string.IsNullOrWhiteSpace(destinationWavPath))
+            if (string.IsNullOrWhiteSpace(cacheWavPath))
             {
-                throw new ArgumentException("Destination WAV path cannot be null or whitespace.", nameof(destinationWavPath));
+                throw new ArgumentException("Cache WAV path cannot be null or whitespace.", nameof(cacheWavPath));
             }
 
             ct.ThrowIfCancellationRequested();
-            string ext = Path.GetExtension(sourcePath);
-
-            ChiptuneScore score;
-            AudioBuffer? originalForHybrid = null;
-
-            if (string.Equals(ext, ".mid", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(ext, ".midi", StringComparison.OrdinalIgnoreCase))
-            {
-                score = MidiFileParser.ParseFile(sourcePath);
-            }
-            else
-            {
-                AudioBuffer analysisBuffer = DecodeToMono(sourcePath, PolyphonicAudioAnalyzer.AnalysisSampleRate);
-                ct.ThrowIfCancellationRequested();
-                score = PolyphonicAudioAnalyzer.Analyze(analysisBuffer);
-                if (preset == ChiptunePreset.Hybrid8Bit)
-                {
-                    originalForHybrid = analysisBuffer;
-                }
-            }
+            float[] stereo = DecodeToStereo(sourcePath, WavAudioCodec.CanonicalSampleRate);
 
             ct.ThrowIfCancellationRequested();
-            float[] stereo = ChiptuneSynthesizer.SynthesizeStereo(
-                score,
-                preset,
-                originalSource: originalForHybrid,
-                sampleRate: ChiptuneSynthesizer.OutputSampleRate);
+            WavAudioCodec.NormalizeAndLoopFade(stereo, WavAudioCodec.CanonicalSampleRate);
 
             ct.ThrowIfCancellationRequested();
-            WavAudioCodec.WriteStereoPcm16(destinationWavPath, stereo, ChiptuneSynthesizer.OutputSampleRate);
+            WavAudioCodec.WriteStereoPcm16(cacheWavPath, stereo, WavAudioCodec.CanonicalSampleRate);
 
-            return (double)(stereo.Length / 2) / ChiptuneSynthesizer.OutputSampleRate;
+            return (double)(stereo.Length / WavAudioCodec.CanonicalChannels) / WavAudioCodec.CanonicalSampleRate;
         }
 
         private void CleanupOrphanCacheFiles(HashSet<string> expectedCacheNames)

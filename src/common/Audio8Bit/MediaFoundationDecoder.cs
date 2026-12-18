@@ -8,7 +8,7 @@ namespace OmniBonk.Common.Audio8Bit
     /// <summary>
     /// Native Windows Media Foundation audio decoder (mfplat.dll + mfreadwrite.dll).
     /// Decodes .mp3, .flac, .m4a, .aac, .wma, .wav, and .ogg (when system codec is present)
-    /// directly to mono IEEE float samples without external tools or NuGet dependencies.
+    /// directly to interleaved stereo IEEE float samples without external tools or NuGet dependencies.
     /// </summary>
     public static class MediaFoundationDecoder
     {
@@ -43,7 +43,7 @@ namespace OmniBonk.Common.Audio8Bit
             return !string.IsNullOrEmpty(extension) && SupportedExtensionsSet.Contains(extension);
         }
 
-        public static AudioBuffer DecodeToMono(string filePath, int targetSampleRate = 22050)
+        public static float[] DecodeToStereo(string filePath, int targetSampleRate = WavAudioCodec.CanonicalSampleRate)
         {
             if (string.IsNullOrWhiteSpace(filePath))
             {
@@ -117,7 +117,10 @@ namespace OmniBonk.Common.Audio8Bit
                     throw new NotSupportedException($"Media Foundation negotiated unexpected bit depth ({bitsPerSample}-bit) for '{filePath}'.");
                 }
 
-                var monoList = new List<float>(sampleRate * 4);
+                var segments = new List<(List<float> Samples, int SampleRate)>();
+                var currentSegment = new List<float>(sampleRate * 4 * WavAudioCodec.CanonicalChannels);
+                segments.Add((currentSegment, sampleRate));
+
                 while (true)
                 {
                     hr = reader.ReadSample(
@@ -138,7 +141,20 @@ namespace OmniBonk.Common.Audio8Bit
                             int typeHr = reader.GetCurrentMediaType(MfSourceReaderFirstAudioStream, out currentType);
                             ThrowIfFailed(typeHr, filePath, extension, "GetCurrentMediaType(changed)");
                             channels = ReadChannelCount(currentType);
-                            sampleRate = ReadSampleRate(currentType);
+                            int newSampleRate = ReadSampleRate(currentType);
+                            if (newSampleRate != sampleRate)
+                            {
+                                sampleRate = newSampleRate;
+                                if (currentSegment.Count == 0)
+                                {
+                                    segments[segments.Count - 1] = (currentSegment, sampleRate);
+                                }
+                                else
+                                {
+                                    currentSegment = new List<float>(sampleRate * 4 * WavAudioCodec.CanonicalChannels);
+                                    segments.Add((currentSegment, sampleRate));
+                                }
+                            }
                         }
 
                         if (sample != null)
@@ -154,7 +170,7 @@ namespace OmniBonk.Common.Audio8Bit
                                 ThrowIfFailed(lockHr, filePath, extension, "IMFMediaBuffer.Lock");
                                 bufferLocked = true;
 
-                                AppendFloatSamplesAsMono(dataPtr, (int)currentLength, channels, monoList);
+                                AppendFloatSamplesAsStereo(dataPtr, (int)currentLength, channels, currentSegment);
                             }
                             finally
                             {
@@ -178,8 +194,7 @@ namespace OmniBonk.Common.Audio8Bit
                     }
                 }
 
-                var buffer = new AudioBuffer(monoList.ToArray(), sampleRate);
-                return sampleRate == targetSampleRate ? buffer : buffer.Resample(targetSampleRate);
+                return CombineAndResampleSegments(segments, targetSampleRate);
             }
             finally
             {
@@ -194,7 +209,50 @@ namespace OmniBonk.Common.Audio8Bit
             }
         }
 
-        private static void AppendFloatSamplesAsMono(IntPtr dataPtr, int byteLength, int channels, List<float> monoOut)
+        private static float[] CombineAndResampleSegments(
+            List<(List<float> Samples, int SampleRate)> segments,
+            int targetSampleRate)
+        {
+            if (segments.Count == 1)
+            {
+                var (samples, rate) = segments[0];
+                float[] raw = samples.ToArray();
+                return rate == targetSampleRate
+                    ? raw
+                    : WavAudioCodec.ResampleStereo(raw, rate, targetSampleRate);
+            }
+
+            var resampledParts = new List<float[]>(segments.Count);
+            int totalLength = 0;
+            foreach (var (samples, rate) in segments)
+            {
+                if (samples.Count == 0)
+                {
+                    continue;
+                }
+
+                float[] part = samples.ToArray();
+                if (rate != targetSampleRate)
+                {
+                    part = WavAudioCodec.ResampleStereo(part, rate, targetSampleRate);
+                }
+
+                resampledParts.Add(part);
+                totalLength += part.Length;
+            }
+
+            var combined = new float[totalLength];
+            int offset = 0;
+            foreach (float[] part in resampledParts)
+            {
+                Array.Copy(part, 0, combined, offset, part.Length);
+                offset += part.Length;
+            }
+
+            return combined;
+        }
+
+        private static void AppendFloatSamplesAsStereo(IntPtr dataPtr, int byteLength, int channels, List<float> stereoOut)
         {
             if (dataPtr == IntPtr.Zero || byteLength < 4 || channels <= 0)
             {
@@ -211,33 +269,8 @@ namespace OmniBonk.Common.Audio8Bit
             float[] samples = new float[totalFloats];
             Marshal.Copy(dataPtr, samples, 0, totalFloats);
 
-            if (channels == 1)
-            {
-                for (int i = 0; i < frames; i++)
-                {
-                    float s = samples[i];
-                    monoOut.Add(float.IsFinite(s) ? s : 0f);
-                }
-            }
-            else
-            {
-                float invChannels = 1.0f / channels;
-                for (int i = 0; i < frames; i++)
-                {
-                    float sum = 0f;
-                    int baseIdx = i * channels;
-                    for (int ch = 0; ch < channels; ch++)
-                    {
-                        float s = samples[baseIdx + ch];
-                        if (float.IsFinite(s))
-                        {
-                            sum += s;
-                        }
-                    }
-
-                    monoOut.Add(sum * invChannels);
-                }
-            }
+            float[] stereoChunk = WavAudioCodec.ConvertToInterleavedStereo(samples.AsSpan(0, frames * channels), channels);
+            stereoOut.AddRange(stereoChunk);
         }
 
         private static int ReadChannelCount(IMFMediaType mediaType)

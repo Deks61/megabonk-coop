@@ -8,6 +8,12 @@ namespace OmniBonk.Common.Audio8Bit
     {
         public const int CanonicalSampleRate = 44100;
         public const int CanonicalChannels = 2;
+        public const float MaxAllowedPeak = 0.95f;
+
+        private const float TargetRmsDb = -14.0f;
+        private const float SoftLimiterKnee = 0.82f;
+        private const double LoopFadeInSeconds = 0.020;
+        private const double LoopFadeOutSeconds = 0.080;
 
         private const ushort FormatPcm = 1;
         private const ushort FormatIeeeFloat = 3;
@@ -16,7 +22,7 @@ namespace OmniBonk.Common.Audio8Bit
         private static readonly Guid SubTypePcm = new Guid("00000001-0000-0010-8000-00aa00389b71");
         private static readonly Guid SubTypeIeeeFloat = new Guid("00000003-0000-0010-8000-00aa00389b71");
 
-        public static AudioBuffer ReadMono(string wavPath, int targetSampleRate = 22050)
+        public static float[] ReadStereoResampled(string wavPath, int targetSampleRate = CanonicalSampleRate)
         {
             if (string.IsNullOrWhiteSpace(wavPath))
             {
@@ -24,10 +30,10 @@ namespace OmniBonk.Common.Audio8Bit
             }
 
             using var fs = new FileStream(wavPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-            return ReadMono(fs, targetSampleRate);
+            return ReadStereoResampled(fs, targetSampleRate);
         }
 
-        public static AudioBuffer ReadMono(Stream stream, int targetSampleRate = 22050)
+        public static float[] ReadStereoResampled(Stream stream, int targetSampleRate = CanonicalSampleRate)
         {
             if (stream == null)
             {
@@ -39,32 +45,11 @@ namespace OmniBonk.Common.Audio8Bit
                 throw new ArgumentOutOfRangeException(nameof(targetSampleRate), "Target sample rate must be positive.");
             }
 
-            var raw = ReadInterleavedFloat(stream, out int sampleRate, out int channels);
-            int frameCount = channels > 0 ? raw.Length / channels : 0;
-            var mono = new float[frameCount];
-
-            if (channels == 1)
-            {
-                Array.Copy(raw, mono, frameCount);
-            }
-            else if (channels > 1)
-            {
-                float invChannels = 1.0f / channels;
-                for (int i = 0; i < frameCount; i++)
-                {
-                    float sum = 0f;
-                    int baseIdx = i * channels;
-                    for (int ch = 0; ch < channels; ch++)
-                    {
-                        sum += raw[baseIdx + ch];
-                    }
-
-                    mono[i] = sum * invChannels;
-                }
-            }
-
-            var buffer = new AudioBuffer(mono, sampleRate);
-            return sampleRate == targetSampleRate ? buffer : buffer.Resample(targetSampleRate);
+            float[] raw = ReadInterleavedFloat(stream, out int sampleRate, out int channels);
+            float[] stereo = ConvertToInterleavedStereo(raw, channels);
+            return sampleRate == targetSampleRate
+                ? stereo
+                : ResampleStereo(stereo, sampleRate, targetSampleRate);
         }
 
         public static float[] ReadStereoFloatSamples(string wavPath, out int sampleRate, out int channels)
@@ -204,6 +189,276 @@ namespace OmniBonk.Common.Audio8Bit
             return DecodeSamplesToFloat(dataBytes, audioFormat, bitsPerSample);
         }
 
+        public static float[] ConvertToInterleavedStereo(ReadOnlySpan<float> rawSamples, int channels)
+        {
+            if (channels <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(channels), "Channel count must be positive.");
+            }
+
+            int frames = rawSamples.Length / channels;
+            if (frames <= 0)
+            {
+                return Array.Empty<float>();
+            }
+
+            var stereo = new float[frames * CanonicalChannels];
+            if (channels == 1)
+            {
+                for (int i = 0; i < frames; i++)
+                {
+                    float s = SanitizeSample(rawSamples[i]);
+                    int outIdx = i * 2;
+                    stereo[outIdx] = s;
+                    stereo[outIdx + 1] = s;
+                }
+            }
+            else if (channels == 2)
+            {
+                for (int i = 0; i < frames; i++)
+                {
+                    int idx = i * 2;
+                    stereo[idx] = SanitizeSample(rawSamples[idx]);
+                    stereo[idx + 1] = SanitizeSample(rawSamples[idx + 1]);
+                }
+            }
+            else if (channels == 4)
+            {
+                for (int i = 0; i < frames; i++)
+                {
+                    int b = i * 4;
+                    float l = 0.5f * (SanitizeSample(rawSamples[b]) + SanitizeSample(rawSamples[b + 2]));
+                    float r = 0.5f * (SanitizeSample(rawSamples[b + 1]) + SanitizeSample(rawSamples[b + 3]));
+                    int outIdx = i * 2;
+                    stereo[outIdx] = l;
+                    stereo[outIdx + 1] = r;
+                }
+            }
+            else
+            {
+                const float centerWeight = 0.70710677f;
+                const float lfeWeight = 0.35355338f;
+                float norm = 1.0f / (1.0f + 0.5f * centerWeight * (channels - 2));
+
+                for (int i = 0; i < frames; i++)
+                {
+                    int b = i * channels;
+                    float l = SanitizeSample(rawSamples[b]);
+                    float r = SanitizeSample(rawSamples[b + 1]);
+
+                    float c = SanitizeSample(rawSamples[b + 2]) * centerWeight;
+                    l += c;
+                    r += c;
+
+                    if (channels >= 4)
+                    {
+                        float lfe = SanitizeSample(rawSamples[b + 3]) * lfeWeight;
+                        l += lfe;
+                        r += lfe;
+                    }
+
+                    for (int ch = 4; ch < channels; ch++)
+                    {
+                        float extra = SanitizeSample(rawSamples[b + ch]) * centerWeight;
+                        if ((ch & 1) == 0)
+                        {
+                            l += extra;
+                        }
+                        else
+                        {
+                            r += extra;
+                        }
+                    }
+
+                    int outIdx = i * 2;
+                    stereo[outIdx] = l * norm;
+                    stereo[outIdx + 1] = r * norm;
+                }
+            }
+
+            return stereo;
+        }
+
+        public static float[] ResampleStereo(
+            ReadOnlySpan<float> interleavedStereo,
+            int sourceSampleRate,
+            int targetSampleRate = CanonicalSampleRate)
+        {
+            if (sourceSampleRate <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(sourceSampleRate), "Source sample rate must be positive.");
+            }
+
+            if (targetSampleRate <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(targetSampleRate), "Target sample rate must be positive.");
+            }
+
+            int sourceFrames = interleavedStereo.Length / CanonicalChannels;
+            if (sourceFrames == 0)
+            {
+                return Array.Empty<float>();
+            }
+
+            if (sourceSampleRate == targetSampleRate)
+            {
+                var copy = new float[sourceFrames * CanonicalChannels];
+                interleavedStereo.Slice(0, copy.Length).CopyTo(copy);
+                return copy;
+            }
+
+            double ratio = (double)sourceSampleRate / targetSampleRate;
+            int outFrames = Math.Max(1, (int)Math.Round(sourceFrames / ratio));
+            var output = new float[outFrames * CanonicalChannels];
+
+            if (ratio > 1.0)
+            {
+                // Downsampling: window-averaged anti-aliased resampling per channel.
+                for (int i = 0; i < outFrames; i++)
+                {
+                    double start = i * ratio;
+                    double end = (i + 1) * ratio;
+                    int idxStart = (int)Math.Floor(start);
+                    int idxEnd = Math.Min(sourceFrames, (int)Math.Ceiling(end));
+                    if (idxStart >= sourceFrames)
+                    {
+                        int lastIdx = (sourceFrames - 1) * 2;
+                        output[i * 2] = interleavedStereo[lastIdx];
+                        output[i * 2 + 1] = interleavedStereo[lastIdx + 1];
+                        continue;
+                    }
+
+                    double sumL = 0.0;
+                    double sumR = 0.0;
+                    double weightSum = 0.0;
+                    for (int j = idxStart; j < idxEnd; j++)
+                    {
+                        double wStart = Math.Max(start, j);
+                        double wEnd = Math.Min(end, j + 1);
+                        double w = wEnd - wStart;
+                        if (w > 0.0)
+                        {
+                            int sIdx = j * 2;
+                            sumL += interleavedStereo[sIdx] * w;
+                            sumR += interleavedStereo[sIdx + 1] * w;
+                            weightSum += w;
+                        }
+                    }
+
+                    if (weightSum > 0.0)
+                    {
+                        output[i * 2] = (float)(sumL / weightSum);
+                        output[i * 2 + 1] = (float)(sumR / weightSum);
+                    }
+                }
+            }
+            else
+            {
+                // Upsampling: linear interpolation per channel.
+                for (int i = 0; i < outFrames; i++)
+                {
+                    double srcPos = i * ratio;
+                    int idx0 = (int)Math.Floor(srcPos);
+                    if (idx0 >= sourceFrames - 1)
+                    {
+                        int lastIdx = (sourceFrames - 1) * 2;
+                        output[i * 2] = interleavedStereo[lastIdx];
+                        output[i * 2 + 1] = interleavedStereo[lastIdx + 1];
+                        continue;
+                    }
+
+                    float frac = (float)(srcPos - idx0);
+                    int base0 = idx0 * 2;
+                    int base1 = base0 + 2;
+                    float l0 = interleavedStereo[base0];
+                    float r0 = interleavedStereo[base0 + 1];
+                    output[i * 2] = l0 + (interleavedStereo[base1] - l0) * frac;
+                    output[i * 2 + 1] = r0 + (interleavedStereo[base1 + 1] - r0) * frac;
+                }
+            }
+
+            return output;
+        }
+
+        public static void NormalizeAndLoopFade(float[] interleavedStereo, int sampleRate = CanonicalSampleRate)
+        {
+            if (interleavedStereo == null)
+            {
+                throw new ArgumentNullException(nameof(interleavedStereo));
+            }
+
+            if (sampleRate <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(sampleRate), "Sample rate must be positive.");
+            }
+
+            int usableSamples = interleavedStereo.Length & ~1;
+            if (usableSamples == 0)
+            {
+                return;
+            }
+
+            double sumSq = 0.0;
+            for (int i = 0; i < usableSamples; i++)
+            {
+                float s = interleavedStereo[i];
+                if (!float.IsFinite(s))
+                {
+                    interleavedStereo[i] = 0f;
+                    continue;
+                }
+
+                sumSq += (double)s * s;
+            }
+
+            double rms = Math.Sqrt(sumSq / usableSamples);
+            if (rms > 1e-6)
+            {
+                float targetRms = MathF.Pow(10f, TargetRmsDb / 20f); // ~0.1995 (-14 dBFS)
+                float gain = (float)Math.Min(12.0, targetRms / rms);
+
+                for (int i = 0; i < usableSamples; i++)
+                {
+                    float scaled = interleavedStereo[i] * gain;
+                    float abs = MathF.Abs(scaled);
+                    if (abs > SoftLimiterKnee)
+                    {
+                        float sign = scaled < 0f ? -1f : 1f;
+                        float excess = (abs - SoftLimiterKnee) / (MaxAllowedPeak - SoftLimiterKnee);
+                        float limited = SoftLimiterKnee + (MaxAllowedPeak - SoftLimiterKnee) * MathF.Tanh(excess);
+                        scaled = sign * Math.Min(limited, MaxAllowedPeak);
+                    }
+
+                    interleavedStereo[i] = Math.Clamp(scaled, -MaxAllowedPeak, MaxAllowedPeak);
+                }
+            }
+
+            int totalFrames = usableSamples / CanonicalChannels;
+            if (totalFrames <= 1)
+            {
+                return;
+            }
+
+            int maxFade = totalFrames / 2;
+            int fadeIn = Math.Min(maxFade, Math.Max(1, (int)Math.Round(LoopFadeInSeconds * sampleRate)));
+            int fadeOut = Math.Min(maxFade, Math.Max(1, (int)Math.Round(LoopFadeOutSeconds * sampleRate)));
+
+            for (int i = 0; i < fadeIn; i++)
+            {
+                float g = (float)i / fadeIn;
+                interleavedStereo[i * 2] *= g;
+                interleavedStereo[i * 2 + 1] *= g;
+            }
+
+            for (int i = 0; i < fadeOut; i++)
+            {
+                int frame = totalFrames - 1 - i;
+                float g = (float)i / fadeOut;
+                interleavedStereo[frame * 2] *= g;
+                interleavedStereo[frame * 2 + 1] *= g;
+            }
+        }
+
         public static void WriteStereoPcm16(
             string wavPath,
             ReadOnlySpan<float> interleavedStereo,
@@ -318,6 +573,11 @@ namespace OmniBonk.Common.Audio8Bit
 
                 throw;
             }
+        }
+
+        private static float SanitizeSample(float value)
+        {
+            return float.IsFinite(value) ? value : 0f;
         }
 
         private static float[] DecodeSamplesToFloat(byte[] data, ushort audioFormat, ushort bitsPerSample)

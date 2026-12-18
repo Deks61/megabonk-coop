@@ -7,6 +7,13 @@
 #     "Change 2 description",
 # ]
 
+[version."1.4.1"]
+changes = [
+    "Removed 8-bit conversion and chiptune synthesis: custom music now plays in original 44.1 kHz stereo quality with soft loudness normalization and seamless looping.",
+    "Removed preset configuration and [8-BIT] track name prefix; tracks display their clean title in MusicSelectionUi and in-run toast notifications.",
+    "Kept Protocol.Version at 3 for full co-op compatibility with v1.3.0 and v1.4.0 peers.",
+]
+
 [version."1.4.0"]
 changes = [
     "Added 8-Bit Custom Music: drop any .mp3, .wav, .ogg, .flac, or .mid file into BepInEx/config/OmniBonk/CustomMusic/ (or manage via LauncherMBC) to automatically synthesize it into authentic 8-bit chiptune.",

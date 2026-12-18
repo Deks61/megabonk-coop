@@ -46,7 +46,6 @@ namespace OmniBonk.Services
             public string Id { get; init; } = string.Empty;
             public string DisplayName { get; init; } = string.Empty;
             public string CachedWavPath { get; init; } = string.Empty;
-            public ChiptunePreset Preset { get; init; }
         }
 
         private sealed class CustomTrackRecord
@@ -85,7 +84,7 @@ namespace OmniBonk.Services
 
             if (localizationService is LocalizationService concrete)
             {
-                concrete.LocalizationOverrides.TryAdd(("OmniBonk", "CustomMusicTitle"), "8-Bit Music");
+                concrete.LocalizationOverrides.TryAdd(("OmniBonk", "CustomMusicTitle"), "Custom Music");
                 concrete.LocalizationOverrides.TryAdd(("OmniBonk", "CustomMusicDesc"), "♪ {0}");
             }
         }
@@ -156,7 +155,6 @@ namespace OmniBonk.Services
                     {
                         SchemaVersion = 1,
                         CustomMusicOnly = false,
-                        DefaultPreset = ParseConfiguredDefaultPreset(),
                         Tracks = new List<CustomTrackEntry>()
                     };
                     libraryService.SaveManifest(initialManifest);
@@ -188,8 +186,7 @@ namespace OmniBonk.Services
                             DisplayName = string.IsNullOrWhiteSpace(entry.DisplayName)
                                 ? CustomMusicLibraryService.DeriveDisplayName(entry.SourceFileName)
                                 : entry.DisplayName,
-                            CachedWavPath = wavPath,
-                            Preset = entry.Preset
+                            CachedWavPath = wavPath
                         });
                     }
                     catch (NotSupportedException notSupEx)
@@ -214,7 +211,7 @@ namespace OmniBonk.Services
                 }
 
                 logger.LogInfo(
-                    $"[CustomMusic] {discoveredReady.Count}/{enabledEntries.Count} custom 8-bit track(s) ready (CustomMusicOnly={manifestCustomMusicOnly}).");
+                    $"[CustomMusic] {discoveredReady.Count}/{enabledEntries.Count} custom track(s) ready (CustomMusicOnly={manifestCustomMusicOnly}).");
 
                 MainThreadDispatcher.Enqueue(() =>
                 {
@@ -236,19 +233,6 @@ namespace OmniBonk.Services
             {
                 logger.LogError($"[CustomMusic] Background sync failed: {ex}");
             }
-        }
-
-        private static ChiptunePreset ParseConfiguredDefaultPreset()
-        {
-            var raw = ModConfig.DefaultCustomMusicPreset?.Value;
-            if (!string.IsNullOrWhiteSpace(raw)
-                && Enum.TryParse<ChiptunePreset>(raw.Trim(), ignoreCase: true, out var parsed)
-                && Enum.IsDefined(typeof(ChiptunePreset), parsed))
-            {
-                return parsed;
-            }
-
-            return ChiptunePreset.NesClassic;
         }
 
         public bool IsCustomTrack(MusicTrack track)
@@ -312,7 +296,7 @@ namespace OmniBonk.Services
                     {
                         record.DisplayName = info.DisplayName;
                         record.CachedWavPath = info.CachedWavPath;
-                        record.Track.trackName = FormatTrackName(info.DisplayName);
+                        record.Track.trackName = info.DisplayName;
                         record.Track.isEnabled = true;
                         record.Track.isInJukebox = true;
                         record.Track.isInRandomPool = true;
@@ -341,7 +325,7 @@ namespace OmniBonk.Services
 
                 track.hideFlags = HideFlags.DontUnloadUnusedAsset;
                 track.name = $"OmniBonk_Custom_{info.Id}";
-                track.trackName = FormatTrackName(info.DisplayName);
+                track.trackName = info.DisplayName;
                 track.isEnabled = true;
                 track.isInJukebox = true;
                 track.isInRandomPool = true;
@@ -395,7 +379,7 @@ namespace OmniBonk.Services
                     out var channels);
 
                 var clip = NativeAudioClipLoader.CreateFromPcm(
-                    $"OmniBonk_8Bit_{record.Id}",
+                    $"OmniBonk_Custom_{record.Id}",
                     samples,
                     channels,
                     sampleRate);
@@ -755,11 +739,6 @@ namespace OmniBonk.Services
             {
                 logger.LogWarning($"[CustomMusic] Failed to show track toast: {toastEx.Message}");
             }
-        }
-
-        private static string FormatTrackName(string displayName)
-        {
-            return $"[8-BIT] {displayName}";
         }
     }
 }

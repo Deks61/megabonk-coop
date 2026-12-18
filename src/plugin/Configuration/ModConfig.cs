@@ -63,7 +63,6 @@ namespace OmniBonk.Configuration
         public static ConfigEntry<bool> LogUnityMessageStackTraces { get; private set; }
         public static ConfigEntry<bool> EnableCustomMusic { get; private set; }
         public static ConfigEntry<bool> CustomMusicOnly { get; private set; }
-        public static ConfigEntry<string> DefaultCustomMusicPreset { get; private set; }
         public static ConfigEntry<string> PreviousTrackKey { get; private set; }
         public static ConfigEntry<string> NextTrackKey { get; private set; }
 
@@ -474,19 +473,13 @@ namespace OmniBonk.Configuration
                 "CustomMusic",
                 "EnableCustomMusic",
                 true,
-                "Enable local custom 8-bit chiptune music loaded from BepInEx/config/OmniBonk/CustomMusic."
+                "Enable local custom music loaded from BepInEx/config/OmniBonk/CustomMusic."
             );
             CustomMusicOnly = config.Bind(
                 "CustomMusic",
                 "CustomMusicOnly",
                 false,
-                "When enabled (or set in manifest.json) and at least one custom track is ready, play only custom 8-bit tracks during runs."
-            );
-            DefaultCustomMusicPreset = config.Bind(
-                "CustomMusic",
-                "DefaultPreset",
-                "NesClassic",
-                "Default 8-bit conversion preset for newly discovered tracks (NesClassic, GameBoyWarm, or Hybrid8Bit)."
+                "When enabled (or set in manifest.json) and at least one custom track is ready, play only custom tracks during runs."
             );
             PreviousTrackKey = config.Bind(
                 "CustomMusic",
