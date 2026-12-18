@@ -264,6 +264,7 @@ namespace OmniBonk
             services.AddSingleton<SteamPersonaService>();
             services.AddSingleton<INetplaySessionService, NetplaySessionService>();
             services.AddSingleton<IDiscordRichPresenceService, DiscordRichPresenceService>();
+            services.AddSingleton<ICustomMusicService, CustomMusicService>();
 
             Services = services.BuildServiceProvider();
 
@@ -274,6 +275,7 @@ namespace OmniBonk
             _ = Services.GetRequiredService<ISynchronizationService>();
             _ = Services.GetRequiredService<IItemProjectileVisualService>(); // Eager: it subscribes in its constructor.
             Services.GetRequiredService<IDiscordRichPresenceService>().Start();
+            Services.GetRequiredService<ICustomMusicService>().StartBackgroundSync();
             try
             {
                 var harmony = new HarmonyLib.Harmony(MyPluginInfo.PLUGIN_GUID);
@@ -335,6 +337,7 @@ namespace OmniBonk
 
         public override bool Unload()
         {
+            Services?.GetService<ICustomMusicService>()?.Stop();
             Services?.GetService<IDiscordRichPresenceService>()?.Stop();
             return base.Unload();
         }

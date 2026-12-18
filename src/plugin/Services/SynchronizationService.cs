@@ -5016,7 +5016,7 @@ namespace OmniBonk.Services
                 MapData = (int)runConfig.mapData.eMap,
                 StageData = runConfig.stageData.name,
                 MapTierIndex = runConfig.mapTierIndex,
-                MusicTrackIndex = runConfig.musicTrackIndex,
+                MusicTrackIndex = SanitizeNetworkMusicTrackIndex(runConfig.musicTrackIndex),
                 ChallengeName = runConfig.challenge?.name ?? ""
             };
 
@@ -6194,7 +6194,7 @@ namespace OmniBonk.Services
                 MapData = (int)runConfig.mapData.eMap,
                 StageData = runConfig.stageData.name,
                 MapTierIndex = runConfig.mapTierIndex,
-                MusicTrackIndex = runConfig.musicTrackIndex,
+                MusicTrackIndex = SanitizeNetworkMusicTrackIndex(runConfig.musicTrackIndex),
                 ChallengeName = runConfig.challenge?.name ?? string.Empty,
                 EndlessRun = endlessActive
             };
@@ -6529,7 +6529,7 @@ namespace OmniBonk.Services
                 MapData = runConfig?.mapData != null ? (int)runConfig.mapData.eMap : 0,
                 StageData = runConfig?.stageData != null ? runConfig.stageData.name : string.Empty,
                 MapTierIndex = runConfig?.mapTierIndex ?? 0,
-                MusicTrackIndex = runConfig?.musicTrackIndex ?? 0,
+                MusicTrackIndex = SanitizeNetworkMusicTrackIndex(runConfig?.musicTrackIndex ?? 0),
                 ChallengeName = runConfig?.challenge?.name ?? string.Empty,
                 Seed = playerManagerService.GetSeed(),
                 StageIndex = GetCurrentStageIndex(),
@@ -7020,6 +7020,17 @@ namespace OmniBonk.Services
             }
 
             return list;
+        }
+
+        private static int SanitizeNetworkMusicTrackIndex(int index)
+        {
+            if (index < 0)
+            {
+                return 0;
+            }
+
+            var customMusic = Plugin.Services?.GetService<ICustomMusicService>();
+            return customMusic != null ? customMusic.SanitizeNetworkTrackIndex(index) : index;
         }
     }
 }

@@ -61,6 +61,11 @@ namespace OmniBonk.Configuration
         public static ConfigEntry<bool> ForceSteamRelay { get; private set; }
         public static ConfigEntry<bool> LogUnityStackTraces { get; private set; }
         public static ConfigEntry<bool> LogUnityMessageStackTraces { get; private set; }
+        public static ConfigEntry<bool> EnableCustomMusic { get; private set; }
+        public static ConfigEntry<bool> CustomMusicOnly { get; private set; }
+        public static ConfigEntry<string> DefaultCustomMusicPreset { get; private set; }
+        public static ConfigEntry<string> PreviousTrackKey { get; private set; }
+        public static ConfigEntry<string> NextTrackKey { get; private set; }
 
         public static void Initialize(ConfigFile config)
         {
@@ -464,6 +469,36 @@ namespace OmniBonk.Configuration
                 "(the Graveyard's crypts and surface count as rooms), with a boss (Ent, Pharaoh or the Ghost King) after every three; only death ends it. " +
                 "Start the run on Forest, Desert or Graveyard. " +
                 "Only the host's setting counts: it applies to everyone in the session."
+            );
+            EnableCustomMusic = config.Bind(
+                "CustomMusic",
+                "EnableCustomMusic",
+                true,
+                "Enable local custom 8-bit chiptune music loaded from BepInEx/config/OmniBonk/CustomMusic."
+            );
+            CustomMusicOnly = config.Bind(
+                "CustomMusic",
+                "CustomMusicOnly",
+                false,
+                "When enabled (or set in manifest.json) and at least one custom track is ready, play only custom 8-bit tracks during runs."
+            );
+            DefaultCustomMusicPreset = config.Bind(
+                "CustomMusic",
+                "DefaultPreset",
+                "NesClassic",
+                "Default 8-bit conversion preset for newly discovered tracks (NesClassic, GameBoyWarm, or Hybrid8Bit)."
+            );
+            PreviousTrackKey = config.Bind(
+                "CustomMusic",
+                "PreviousTrackKey",
+                "F7",
+                "Hotkey to switch to the previous music track during a run (Unity KeyCode name, e.g. F7)."
+            );
+            NextTrackKey = config.Bind(
+                "CustomMusic",
+                "NextTrackKey",
+                "F8",
+                "Hotkey to switch to the next music track during a run (Unity KeyCode name, e.g. F8)."
             );
         }
 
