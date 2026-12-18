@@ -233,7 +233,7 @@ namespace OmniBonk.Services
 
             if (now - firstHelloSentTicks >= ProtocolHelloGraceMs)
             {
-                ReportIncompatible(host?.ConnectionId ?? 0u, host?.Name ?? "The host", null, isHost: false);
+                ReportIncompatible(host?.ConnectionId ?? 0u, host?.Name ?? "Хост", null, isHost: false);
             }
         }
 
@@ -264,7 +264,7 @@ namespace OmniBonk.Services
                 return;
             }
 
-            var name = playerManagerService.GetPlayer(reportId)?.Name ?? (isHost ? "A player" : "The host");
+            var name = playerManagerService.GetPlayer(reportId)?.Name ?? (isHost ? "Игрок" : "Хост");
             ReportIncompatible(reportId, name, hello, isHost);
         }
 
@@ -288,7 +288,7 @@ namespace OmniBonk.Services
                 var gameMismatch = hello != null && !IsGameVersionCompatible(hello);
                 var hostMod = hello == null
                     ? "< 1.1.0 (нет ответа)"
-                    : (string.IsNullOrWhiteSpace(hello.ModVersion) ? $"protocol {hello.ProtocolVersion}" : hello.ModVersion);
+                    : (string.IsNullOrWhiteSpace(hello.ModVersion) ? $"протокол {hello.ProtocolVersion}" : hello.ModVersion);
                 var hostGame = hello == null || string.IsNullOrWhiteSpace(hello.GameVersion)
                     ? "неизвестно"
                     : hello.GameVersion;
@@ -306,7 +306,7 @@ namespace OmniBonk.Services
             Plugin.StartNotification(
                 ("OmniBonk", "VersionMismatch"),
                 ("OmniBonk", "VersionMismatch_Description"),
-                [string.IsNullOrWhiteSpace(name) ? "Player" : name]);
+                [string.IsNullOrWhiteSpace(name) ? "Игрок" : name]);
         }
 
         private bool IsIncompatible(uint connectionId, long now, bool isHost)
@@ -331,7 +331,7 @@ namespace OmniBonk.Services
                 return false;
             }
 
-            ReportIncompatible(connectionId, playerManagerService.GetPlayer(connectionId)?.Name ?? "A player", null, isHost);
+            ReportIncompatible(connectionId, playerManagerService.GetPlayer(connectionId)?.Name ?? "Игрок", null, isHost);
             return true;
         }
 
@@ -355,7 +355,7 @@ namespace OmniBonk.Services
         /// <summary>From config: the roster entry may not exist yet.</summary>
         private static string LocalPlayerName =>
             string.IsNullOrWhiteSpace(Configuration.ModConfig.PlayerName?.Value)
-                ? "Player"
+                ? "Игрок"
                 : Configuration.ModConfig.PlayerName.Value;
 
         public IReadOnlyList<LobbyMemberView> GetMembers()
@@ -378,7 +378,7 @@ namespace OmniBonk.Services
                 .ThenBy(p => p.ConnectionId)
                 .Select(p => new LobbyMemberView(
                     p.ConnectionId,
-                    string.IsNullOrWhiteSpace(p.Name) ? "Player" : p.Name,
+                    string.IsNullOrWhiteSpace(p.Name) ? "Игрок" : p.Name,
                     p.IsHost,
                     localId.HasValue && p.ConnectionId == localId.Value,
                     IsReady(p.ConnectionId),

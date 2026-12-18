@@ -236,7 +236,7 @@ namespace OmniBonk.Services
                     string details;
                     if (endless != null && endless.Active)
                     {
-                        details = $"Endless: Комната {Math.Max(1, endless.Transitions + 1)}";
+                        details = $"Бесконечный: Комната {Math.Max(1, endless.Transitions + 1)}";
                     }
                     else
                     {
@@ -258,7 +258,7 @@ namespace OmniBonk.Services
                         PartySize: activeCount,
                         PartyMax: 6,
                         PartyId: partyId,
-                        ButtonLabel: showJoinButton ? "Join / Rejoin" : string.Empty,
+                        ButtonLabel: showJoinButton ? "Присоединиться" : string.Empty,
                         ButtonUrl: showJoinButton ? $"megabonkcoop://join/{lobbyCode}" : string.Empty));
                     return;
                 }
@@ -295,7 +295,7 @@ namespace OmniBonk.Services
                         PartySize: currentPlayers,
                         PartyMax: 6,
                         PartyId: partyId,
-                        ButtonLabel: hasCode ? "Join Co-op" : string.Empty,
+                        ButtonLabel: hasCode ? "Войти в кооп" : string.Empty,
                         ButtonUrl: hasCode ? $"megabonkcoop://join/{lobbyCode}" : string.Empty));
                     return;
                 }

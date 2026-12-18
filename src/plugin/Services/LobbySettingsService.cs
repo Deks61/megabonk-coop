@@ -16,7 +16,7 @@ namespace OmniBonk.Services
 
         bool ShrineDuoBoost { get; }
 
-        /// <summary>OB-65: under Shared XP only the lobby setting decides, so no peer waits at the barrier.</summary>
+        /// <summary>True when the host's lobby setting or the player's local game setting skips chest animations.</summary>
         bool SkipsChestAnimation();
 
         /// <summary>Host only, just before <c>RunStarted</c>.</summary>
@@ -52,11 +52,6 @@ namespace OmniBonk.Services
             if (current.SkipChestAnimation)
             {
                 return true;
-            }
-
-            if (current.SharedExperience)
-            {
-                return false;
             }
 
             return SaveManager.Instance?.config?.cfGameSettings?.skip_chest_animation == 1;

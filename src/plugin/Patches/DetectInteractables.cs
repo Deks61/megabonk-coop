@@ -14,6 +14,65 @@ namespace OmniBonk.Patches
         private static readonly ISynchronizationService synchronizationService = Plugin.Services.GetService<ISynchronizationService>();
 
 
+        private static bool isStoppingHover = false;
+
+        [HarmonyPrefix]
+        [HarmonyPatch(nameof(DetectInteractables.CanInteract))]
+        public static bool CanInteract_Prefix(ref bool __result)
+        {
+            if (synchronizationService.HasNetplaySessionStarted() && Scripts.CameraSwitcher.IsLocalPlayerDeadOrSpectating())
+            {
+                __result = false;
+                return false;
+            }
+
+            return true;
+        }
+
+        [HarmonyPrefix]
+        [HarmonyPatch(nameof(DetectInteractables.StartHovering))]
+        public static bool StartHovering_Prefix(DetectInteractables __instance)
+        {
+            if (synchronizationService.HasNetplaySessionStarted() && Scripts.CameraSwitcher.IsLocalPlayerDeadOrSpectating())
+            {
+                StopHoveringSafe(__instance);
+                return false;
+            }
+
+            return true;
+        }
+
+        [HarmonyPrefix]
+        [HarmonyPatch(nameof(DetectInteractables.RefreshCurrentInteractable))]
+        public static bool RefreshCurrentInteractable_Prefix(DetectInteractables __instance)
+        {
+            if (synchronizationService.HasNetplaySessionStarted() && Scripts.CameraSwitcher.IsLocalPlayerDeadOrSpectating())
+            {
+                StopHoveringSafe(__instance);
+                return false;
+            }
+
+            return true;
+        }
+
+        private static void StopHoveringSafe(DetectInteractables instance)
+        {
+            if (instance == null || isStoppingHover)
+            {
+                return;
+            }
+
+            isStoppingHover = true;
+            try
+            {
+                instance.StopHovering();
+            }
+            finally
+            {
+                isStoppingHover = false;
+            }
+        }
+
         [HarmonyPrefix]
         [HarmonyPatch(nameof(DetectInteractables.TryInteract))]
         public static bool TryInteract_Prefix(DetectInteractables __instance)
@@ -21,6 +80,11 @@ namespace OmniBonk.Patches
             if (!synchronizationService.HasNetplaySessionStarted())
             {
                 return true;
+            }
+
+            if (Scripts.CameraSwitcher.IsLocalPlayerDeadOrSpectating())
+            {
+                return false;
             }
 
             if (!Plugin.CAN_SEND_MESSAGES) //Prevent sending messages on received events
@@ -83,6 +147,11 @@ namespace OmniBonk.Patches
 
         private static bool CanSynchronize(DetectInteractables __instance)
         {
+            if (Scripts.CameraSwitcher.IsLocalPlayerDeadOrSpectating())
+            {
+                return false;
+            }
+
             if (!__instance.CanInteract() || !__instance.currentInteractable.CanInteract())
             {
                 Plugin.Log.LogWarning($"Cant interact with {__instance?.currentInteractable}");

@@ -121,7 +121,7 @@ namespace OmniBonk.Services
         {
             if (!steamService.IsAvailable)
             {
-                Fail("Steam is not available, so no lobby can be created.");
+                Fail("Steam недоступен, не удалось создать лобби.");
                 return;
             }
 
@@ -129,7 +129,7 @@ namespace OmniBonk.Services
 
             if (hasPendingCall || State == SteamLobbyState.InLobby)
             {
-                Fail($"Refusing to create a lobby while {State}.");
+                Fail($"Нельзя создать лобби в текущем состоянии ({State}).");
                 return;
             }
 
@@ -160,7 +160,7 @@ namespace OmniBonk.Services
         {
             if (!steamService.IsAvailable)
             {
-                Fail("Steam is not available, so no lobby can be joined.");
+                Fail("Steam недоступен, не удалось войти в лобби.");
                 return;
             }
 
@@ -171,13 +171,13 @@ namespace OmniBonk.Services
 
             if (hasPendingCall || State == SteamLobbyState.InLobby)
             {
-                Fail($"Refusing to join a lobby while {State}.");
+                Fail($"Нельзя войти в лобби в текущем состоянии ({State}).");
                 return;
             }
 
             if (lobbyId == 0UL)
             {
-                Fail("Refusing to join lobby id 0.");
+                Fail("Некорректный ID лобби.");
                 return;
             }
 
@@ -279,7 +279,7 @@ namespace OmniBonk.Services
 
             if (failed)
             {
-                Fail($"Steam reported a failure completing the {kind} call.");
+                Fail($"Ошибка Steam при выполнении запроса ({kind}).");
                 return;
             }
 
@@ -298,7 +298,7 @@ namespace OmniBonk.Services
                     return;
 
                 default:
-                    Fail("A call completed with no record of what it was.");
+                    Fail("Неизвестный результат запроса Steam.");
                     return;
             }
         }
@@ -344,7 +344,7 @@ namespace OmniBonk.Services
                 {
                     var kind = pendingCallKind;
                     ClearPending();
-                    Fail($"The {kind} result never arrived within {PendingCallTimeoutSeconds:F0}s.");
+                    Fail($"Превышено время ожидания ответа Steam ({PendingCallTimeoutSeconds:F0}с).");
                 }
 
                 return;
@@ -354,7 +354,7 @@ namespace OmniBonk.Services
             {
                 var reason = DescribeCallFailure();
                 ClearPending();
-                Fail($"The call completed but its result is unusable: {reason}.");
+                Fail($"Не удалось обработать ответ Steam: {reason}.");
                 return;
             }
 
@@ -392,7 +392,7 @@ namespace OmniBonk.Services
                 {
                     var reason = DescribeCallFailure();
                     ClearPending();
-                    Fail($"The result could not be retrieved: {reason}.");
+                    Fail($"Не удалось получить результат запроса Steam: {reason}.");
                     return;
                 }
 
@@ -412,7 +412,7 @@ namespace OmniBonk.Services
 
             if (result != EResult.k_EResultOK)
             {
-                Fail($"Steam refused the lobby: EResult {result}.");
+                Fail($"Steam отклонил создание лобби: {result}.");
                 return;
             }
 
@@ -435,7 +435,7 @@ namespace OmniBonk.Services
 
             if (response != ChatRoomEnterSuccess)
             {
-                Fail($"Steam refused entry to lobby {lobbyId}: EChatRoomEnterResponse {response}.");
+                Fail($"Steam отклонил вход в лобби {lobbyId}: код {response}.");
                 return;
             }
 
@@ -471,7 +471,7 @@ namespace OmniBonk.Services
 
                 var displayHostMod = !string.IsNullOrWhiteSpace(hostModVersion)
                     ? hostModVersion
-                    : (string.IsNullOrWhiteSpace(published) ? "< 1.0.2" : $"protocol {published}");
+                    : (string.IsNullOrWhiteSpace(published) ? "< 1.0.2" : $"протокол {published}");
 
                 lastVersionMismatch = new VersionMismatchInfo(
                     hasModVersionMismatch: protocolMismatch,
@@ -486,16 +486,16 @@ namespace OmniBonk.Services
 
                 if (protocolMismatch)
                 {
-                    var describe = string.IsNullOrEmpty(published) ? "no version" : $"version '{published}'";
+                    var describe = string.IsNullOrEmpty(published) ? "без версии" : $"версию '{published}'";
                     Fail(
-                        $"Lobby {lobbyId} publishes {describe}; this build speaks protocol "
-                        + $"{Protocol.Version}. Left it. Both players need the same mod version.");
+                        $"Лобби {lobbyId} использует {describe}; ваша сборка работает на протоколе "
+                        + $"{Protocol.Version}. Выход из лобби: у обоих игроков должна быть одинаковая версия мода.");
                 }
                 else
                 {
                     Fail(
-                        $"Lobby {lobbyId} runs game version '{hostGameVersion}', but your game is "
-                        + $"'{localGameVersion}'. Left it.");
+                        $"В лобби {lobbyId} версия игры '{hostGameVersion}', а у вас "
+                        + $"'{localGameVersion}'. Выход из лобби.");
                 }
 
                 return;
@@ -519,7 +519,7 @@ namespace OmniBonk.Services
 
             if (State == SteamLobbyState.InLobby)
             {
-                Fail("Refusing to join a lobby while already in one.");
+                Fail("Вы уже находитесь в лобби.");
                 return;
             }
 
@@ -543,13 +543,13 @@ namespace OmniBonk.Services
         {
             if (!steamService.IsAvailable)
             {
-                Fail("Steam is not available, so no lobby can be searched for.");
+                Fail("Steam недоступен, поиск лобби невозможен.");
                 return;
             }
 
             if (hasPendingCall)
             {
-                Fail("Refusing to search while another Steam call is in flight.");
+                Fail("Другой запрос Steam ещё выполняется, подождите.");
                 return;
             }
 
@@ -568,7 +568,7 @@ namespace OmniBonk.Services
             if (normalised.Length != CodeLength)
             {
                 SearchState = SteamLobbySearchState.Failed;
-                Fail($"'{code}' is not a {CodeLength}-character lobby code.");
+                Fail($"'{code}' — не {CodeLength}-значный код лобби.");
                 return;
             }
 
@@ -644,8 +644,7 @@ namespace OmniBonk.Services
 
                 // Steam's version filter makes a mismatched lobby indistinguishable from a missing one.
                 Fail(
-                    $"No lobby found with code {code}. Either nobody is hosting it, or the host "
-                    + "is running a different version of the mod.");
+                    $"Лобби с кодом {code} не найдено. Проверьте код или версию мода у хоста.");
                 return;
             }
 
@@ -889,10 +888,10 @@ namespace OmniBonk.Services
         public string DescribeStatus() =>
             State switch
             {
-                SteamLobbyState.InLobby => $"in lobby {LobbyId}, owner {IsOwner}, {members.Count} member(s)",
-                SteamLobbyState.Pending => $"waiting on a Steam call ({pendingCallElapsedSeconds:F1}s)",
-                SteamLobbyState.Failed => $"failed: {lastError}",
-                _ => "not in a lobby",
+                SteamLobbyState.InLobby => $"в лобби {LobbyId}, хост: {IsOwner}, участников: {members.Count}",
+                SteamLobbyState.Pending => $"ожидание ответа Steam ({pendingCallElapsedSeconds:F1}с)",
+                SteamLobbyState.Failed => $"ошибка: {lastError}",
+                _ => "не в лобби",
             };
 
         private void ClearPending()

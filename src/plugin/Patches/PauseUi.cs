@@ -126,7 +126,7 @@ namespace OmniBonk.Patches
             }
 
             var paused = teamPauseService?.IsTeamPaused ?? false;
-            var label = paused ? "Resume Team (F9)" : "Team Pause (F9)";
+            var label = paused ? "Продолжить (F9)" : "Пауза команды (F9)";
             var wrapper = buttonObj.GetComponent<ButtonTextWrapper>();
             if (wrapper != null && wrapper.t_text != null)
             {

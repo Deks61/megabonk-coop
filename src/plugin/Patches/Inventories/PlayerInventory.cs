@@ -28,32 +28,12 @@ namespace OmniBonk.Patches.Inventories
             return true;
         }
 
-        /// <summary>Shared XP: gold gains only.</summary>
+        /// <summary>Gold is always per-player (never shared even when Shared XP is enabled).</summary>
         [HarmonyPostfix]
         [HarmonyPatch(nameof(PlayerInventory.ChangeGold))]
         public static void ChangeGold_Postfix(PlayerInventory __instance, int amount)
         {
-            if (!synchronizationService.HasNetplaySessionStarted())
-            {
-                return;
-            }
-
-            if (!synchronizationService.IsSharedExperienceEnabled())
-            {
-                return;
-            }
-
-            if (!Plugin.CAN_SEND_MESSAGES)
-            {
-                return;
-            }
-
-            if (amount < 0)
-            {
-                return;
-            }
-
-            synchronizationService.OnChangeGold(amount);
+            // Intentionally no-op: Shared XP only shares experience, never gold.
         }
     }
 }

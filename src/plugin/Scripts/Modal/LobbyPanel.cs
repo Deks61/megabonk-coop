@@ -344,13 +344,14 @@ namespace OmniBonk.Scripts.Modal
         private void ApplyGameFontTo(TextMeshProUGUI label)
         {
             var source = GameFontSource();
-            if (source == null || label == null)
+            if (source != null && label != null)
             {
+                label.font = source.font;
+                label.fontSharedMaterial = source.fontSharedMaterial;
                 return;
             }
 
-            label.font = source.font;
-            label.fontSharedMaterial = source.fontSharedMaterial;
+            UiFontHelper.ApplyGameFont(label);
         }
 
         /// <summary>CanvasGroup, never SetActive(false): disabling a Window makes the game hide the cursor.</summary>
@@ -399,7 +400,7 @@ namespace OmniBonk.Scripts.Modal
                 DestroyImmediate(buttonContainer.GetChild(i).gameObject);
             }
 
-            inviteButton = CreateButton("InviteButton", "Invite", OnInviteClicked);
+            inviteButton = CreateButton("InviteButton", "Пригласить", OnInviteClicked);
 
             copyRow = new GameObject("CopyRow");
             copyRow.transform.SetParent(buttonContainer, false);
@@ -415,28 +416,28 @@ namespace OmniBonk.Scripts.Modal
             copyRowLayout.minHeight = 52f;
             copyRowLayout.flexibleHeight = 0f;
 
-            copyCodeButton = CreateButton("CopyCodeButton", "Copy Code", OnCopyCodeClicked, copyRow.transform);
-            copyLinkButton = CreateButton("CopyLinkButton", "Copy Link", OnCopyLinkClicked, copyRow.transform);
+            copyCodeButton = CreateButton("CopyCodeButton", "Копировать код", OnCopyCodeClicked, copyRow.transform);
+            copyLinkButton = CreateButton("CopyLinkButton", "Копировать ссылку", OnCopyLinkClicked, copyRow.transform);
             LayoutCopyRowButtons();
 
-            joinFromClipboardButton = CreateButton("JoinClipboardButton", "Join Code", OnJoinFromClipboardClicked);
+            joinFromClipboardButton = CreateButton("JoinClipboardButton", "Войти по коду", OnJoinFromClipboardClicked);
 
             // No Quickplay button on purpose: docs/ui/05-drop-the-netplay-menu.md.
-            readyButton = CreateButton("LobbyReadyButton", "Ready", OnReadyClicked);
-            startButton = CreateButton("LobbyStartButton", "Start", OnStartClicked);
+            readyButton = CreateButton("LobbyReadyButton", "Готов", OnReadyClicked);
+            startButton = CreateButton("LobbyStartButton", "Старт", OnStartClicked);
 
-            leaveLobbyButton = CreateButton("LeaveLobbyButton", "Leave Lobby", OnLeaveLobbyClicked);
+            leaveLobbyButton = CreateButton("LeaveLobbyButton", "Покинуть лобби", OnLeaveLobbyClicked);
 
             // Options view buttons share the column; only one view's set is visible at a time.
-            optionsButton = CreateButton("NetplayOptionsButton", "Options", OnOptionsClicked);
-            saveToggleButton = CreateButton("SaveToggleButton", "Saves: OFF", OnSaveToggleClicked);
-            sharedExpToggleButton = CreateButton("SharedExpToggleButton", "Shared XP: OFF", OnSharedExpToggleClicked);
-            projectileCapToggleButton = CreateButton("ProjectileCapToggleButton", "No Proj. Cap: OFF", OnProjectileCapToggleClicked);
-            enemyCapToggleButton = CreateButton("EnemyCapToggleButton", "No Enemy Cap: OFF", OnEnemyCapToggleClicked);
-            chestSkipToggleButton = CreateButton("ChestSkipToggleButton", "Skip Chest Anim: OFF", OnChestSkipToggleClicked);
-            duoShrineToggleButton = CreateButton("DuoShrineToggleButton", "Duo Shrines: OFF", OnDuoShrineToggleClicked);
-            endlessToggleButton = CreateButton("EndlessToggleButton", "Endless: OFF", OnEndlessToggleClicked);
-            optionsBackButton = CreateButton("OptionsBackButton", "Back", OnOptionsBackClicked);
+            optionsButton = CreateButton("NetplayOptionsButton", "Настройки", OnOptionsClicked);
+            saveToggleButton = CreateButton("SaveToggleButton", "Сохранения: ВЫКЛ", OnSaveToggleClicked);
+            sharedExpToggleButton = CreateButton("SharedExpToggleButton", "Общий опыт: ВЫКЛ", OnSharedExpToggleClicked);
+            projectileCapToggleButton = CreateButton("ProjectileCapToggleButton", "Без лимита снарядов: ВЫКЛ", OnProjectileCapToggleClicked);
+            enemyCapToggleButton = CreateButton("EnemyCapToggleButton", "Без лимита врагов: ВЫКЛ", OnEnemyCapToggleClicked);
+            chestSkipToggleButton = CreateButton("ChestSkipToggleButton", "Пропуск сундуков: ВЫКЛ", OnChestSkipToggleClicked);
+            duoShrineToggleButton = CreateButton("DuoShrineToggleButton", "Дуо-алтари: ВЫКЛ", OnDuoShrineToggleClicked);
+            endlessToggleButton = CreateButton("EndlessToggleButton", "Бесконечный режим: ВЫКЛ", OnEndlessToggleClicked);
+            optionsBackButton = CreateButton("OptionsBackButton", "Назад", OnOptionsBackClicked);
         }
 
         /// <summary>Recreates rows rather than diffing: at most six, twice a second.</summary>
@@ -458,12 +459,12 @@ namespace OmniBonk.Scripts.Modal
 
             if (titleText != null)
             {
-                titleText.text = isHost ? "Your Lobby" : "Lobby";
+                titleText.text = isHost ? "Ваше лобби" : "Лобби";
             }
 
             if (codeText != null)
             {
-                codeText.text = string.IsNullOrEmpty(code) ? "" : $"Code: {code}";
+                codeText.text = string.IsNullOrEmpty(code) ? "" : $"Код: {code}";
             }
 
             SetButtonVisible(saveToggleButton, false);
@@ -507,7 +508,7 @@ namespace OmniBonk.Scripts.Modal
 
             // Always shown: after a failed host it is the only way back to the menu.
             SetButtonVisible(leaveLobbyButton, true);
-            SetButtonLabel(leaveLobbyButton, inLobby ? "Leave Lobby" : "Back");
+            SetButtonLabel(leaveLobbyButton, inLobby ? "Покинуть лобби" : "Назад");
 
             SetButtonVisible(readyButton, inLobby);
             SetButtonVisible(optionsButton, true);
@@ -516,7 +517,7 @@ namespace OmniBonk.Scripts.Modal
             SetButtonVisible(startButton, inLobby && isHost);
             SetButtonInteractable(startButton, lobbyViewService.AreAllMembersReady);
 
-            SetButtonLabel(readyButton, lobbyViewService.IsLocalPlayerReady ? "Not Ready" : "Ready");
+            SetButtonLabel(readyButton, lobbyViewService.IsLocalPlayerReady ? "Не готов" : "Готов");
 
             foreach (var row in memberRows)
             {
@@ -552,7 +553,7 @@ namespace OmniBonk.Scripts.Modal
         {
             if (titleText != null)
             {
-                titleText.text = "Netplay Options";
+                titleText.text = "Настройки коопа";
             }
 
             if (codeText != null)
@@ -589,13 +590,13 @@ namespace OmniBonk.Scripts.Modal
             SetButtonVisible(endlessToggleButton, true);
             SetButtonVisible(optionsBackButton, true);
 
-            SetButtonLabel(saveToggleButton, ModConfig.AllowSavesDuringNetplay.Value ? "Saves: ON" : "Saves: OFF");
-            SetButtonLabel(sharedExpToggleButton, ModConfig.EnabledSharedExperience.Value ? "Shared XP: ON" : "Shared XP: OFF");
-            SetButtonLabel(projectileCapToggleButton, ModConfig.NoProjectileCap.Value ? "No Proj. Cap: ON" : "No Proj. Cap: OFF");
-            SetButtonLabel(enemyCapToggleButton, ModConfig.NoEnemyCap.Value ? "No Enemy Cap: ON" : "No Enemy Cap: OFF");
-            SetButtonLabel(chestSkipToggleButton, ModConfig.SkipChestAnimation.Value ? "Skip Chest Anim: ON" : "Skip Chest Anim: OFF");
-            SetButtonLabel(duoShrineToggleButton, ModConfig.ShrineDuoBoost.Value ? "Duo Shrines: ON" : "Duo Shrines: OFF");
-            SetButtonLabel(endlessToggleButton, ModConfig.EndlessRun.Value ? "Endless: ON" : "Endless: OFF");
+            SetButtonLabel(saveToggleButton, ModConfig.AllowSavesDuringNetplay.Value ? "Сохранения: ВКЛ" : "Сохранения: ВЫКЛ");
+            SetButtonLabel(sharedExpToggleButton, ModConfig.EnabledSharedExperience.Value ? "Общий опыт: ВКЛ" : "Общий опыт: ВЫКЛ");
+            SetButtonLabel(projectileCapToggleButton, ModConfig.NoProjectileCap.Value ? "Без лимита снарядов: ВКЛ" : "Без лимита снарядов: ВЫКЛ");
+            SetButtonLabel(enemyCapToggleButton, ModConfig.NoEnemyCap.Value ? "Без лимита врагов: ВКЛ" : "Без лимита врагов: ВЫКЛ");
+            SetButtonLabel(chestSkipToggleButton, ModConfig.SkipChestAnimation.Value ? "Пропуск сундуков: ВКЛ" : "Пропуск сундуков: ВЫКЛ");
+            SetButtonLabel(duoShrineToggleButton, ModConfig.ShrineDuoBoost.Value ? "Дуо-алтари: ВКЛ" : "Дуо-алтари: ВЫКЛ");
+            SetButtonLabel(endlessToggleButton, ModConfig.EndlessRun.Value ? "Бесконечный режим: ВКЛ" : "Бесконечный режим: ВЫКЛ");
 
             lobbyWindow?.FindAllButtonsInWindow();
 
@@ -830,8 +831,8 @@ namespace OmniBonk.Scripts.Modal
             row.SetActive(true);
 
             // Text, not glyphs: the game font has no crown character.
-            var role = member.IsHost ? " (host)" : "";
-            var you = member.IsLocal ? " (you)" : "";
+            var role = member.IsHost ? " (хост)" : "";
+            var you = member.IsLocal ? " (вы)" : "";
 
             BindAvatar(row, member);
 
@@ -846,7 +847,7 @@ namespace OmniBonk.Scripts.Modal
             if (readyLabel != null)
             {
                 // The version warning replaces the ready state.
-                readyLabel.text = member.IsIncompatible ? "WRONG VERSION" : member.IsReady ? "READY" : "";
+                readyLabel.text = member.IsIncompatible ? "ДРУГАЯ ВЕРСИЯ" : member.IsReady ? "ГОТОВ" : "";
                 readyLabel.color = member.IsIncompatible ? new Color(1f, 0.45f, 0.45f) : new Color(0.55f, 0.95f, 0.55f);
             }
 
@@ -954,7 +955,7 @@ namespace OmniBonk.Scripts.Modal
         /// <summary>Mouse only (known gap): the overlay is outside the panel's <c>Window</c>.</summary>
         private void CreateStopButton(Transform card)
         {
-            stopButton = CreateButton("LobbyStopButton", "Stop", OnStopClicked, card);
+            stopButton = CreateButton("LobbyStopButton", "Отмена", OnStopClicked, card);
             if (stopButton == null)
             {
                 return;
@@ -998,7 +999,7 @@ namespace OmniBonk.Scripts.Modal
             var message = sessionService.StatusMessage;
             if (string.IsNullOrEmpty(message))
             {
-                message = "Working...";
+                message = "Загрузка...";
             }
 
             if (message != shownBusyMessage)
@@ -1060,20 +1061,20 @@ namespace OmniBonk.Scripts.Modal
             var code = lobbyViewService?.LobbyCode;
             if (string.IsNullOrEmpty(code))
             {
-                SetStatusText("No lobby code to copy");
+                SetStatusText("Нет кода лобби для копирования");
                 return;
             }
 
             try
             {
                 GUIUtility.systemCopyBuffer = code;
-                SetStatusText("Lobby code copied");
+                SetStatusText("Код лобби скопирован");
             }
             catch (Exception ex)
             {
                 // Another process can hold the clipboard.
                 Plugin.Log.LogWarning($"[lobby] Could not copy the lobby code: {ex.GetType().Name}: {ex.Message}");
-                SetStatusText("Could not access the clipboard");
+                SetStatusText("Нет доступа к буферу обмена");
             }
         }
 
@@ -1084,19 +1085,19 @@ namespace OmniBonk.Scripts.Modal
             var code = lobbyViewService?.LobbyCode;
             if (string.IsNullOrEmpty(code))
             {
-                SetStatusText("No lobby code to copy");
+                SetStatusText("Нет кода лобби для копирования");
                 return;
             }
 
             try
             {
                 GUIUtility.systemCopyBuffer = $"megabonkcoop://join/{code}";
-                SetStatusText("Invite link copied");
+                SetStatusText("Ссылка-приглашение скопирована");
             }
             catch (Exception ex)
             {
                 Plugin.Log.LogWarning($"[lobby] Could not copy the invite link: {ex.GetType().Name}: {ex.Message}");
-                SetStatusText("Could not access the clipboard");
+                SetStatusText("Нет доступа к буферу обмена");
             }
         }
 
@@ -1133,7 +1134,7 @@ namespace OmniBonk.Scripts.Modal
             catch (Exception ex)
             {
                 Plugin.Log.LogWarning($"[lobby] Could not read the clipboard: {ex.GetType().Name}: {ex.Message}");
-                SetStatusText("Could not access the clipboard");
+                SetStatusText("Нет доступа к буферу обмена");
                 return;
             }
 
@@ -1153,7 +1154,7 @@ namespace OmniBonk.Scripts.Modal
 
             if (string.IsNullOrWhiteSpace(raw))
             {
-                error = "Clipboard is empty";
+                error = "Буфер обмена пуст";
                 return false;
             }
 
@@ -1164,21 +1165,21 @@ namespace OmniBonk.Scripts.Modal
                     || !string.Equals(uri.Scheme, "megabonkcoop", StringComparison.OrdinalIgnoreCase)
                     || !string.Equals(uri.Host, "join", StringComparison.OrdinalIgnoreCase))
                 {
-                    error = "Invalid invite link";
+                    error = "Неверная ссылка-приглашение";
                     return false;
                 }
 
                 var path = uri.AbsolutePath.Trim('/');
                 if (string.IsNullOrWhiteSpace(path) || path.Contains('/'))
                 {
-                    error = "Invite link is missing a lobby code";
+                    error = "В ссылке-приглашении нет кода лобби";
                     return false;
                 }
 
                 var decoded = Uri.UnescapeDataString(path).Trim().ToUpperInvariant();
                 if (string.IsNullOrWhiteSpace(decoded))
                 {
-                    error = "Invite link is missing a lobby code";
+                    error = "В ссылке-приглашении нет кода лобби";
                     return false;
                 }
 

@@ -119,7 +119,7 @@ namespace OmniBonk.Services
 
                 if (!transport.StartHost())
                 {
-                    Fail($"Could not open a Steam socket: {transport.DescribeStatus()}");
+                    Fail($"Не удалось открыть сокет Steam: {transport.DescribeStatus()}");
                     return;
                 }
 
@@ -173,7 +173,7 @@ namespace OmniBonk.Services
 
             if (!transport.ConnectToHost(ownerSteamId))
             {
-                Fail($"Could not connect to the host: {transport.DescribeStatus()}");
+                Fail($"Не удалось подключиться к хосту: {transport.DescribeStatus()}");
                 return;
             }
 
@@ -193,7 +193,7 @@ namespace OmniBonk.Services
 
             if (readiness == SteamReadiness.Failed || readiness == SteamReadiness.Unavailable)
             {
-                Fail($"Steam is not usable: {steamService.DescribeStatus()}");
+                Fail($"Steam недоступен: {steamService.DescribeStatus()}");
                 return false;
             }
 

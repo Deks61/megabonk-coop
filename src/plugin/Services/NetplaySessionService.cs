@@ -36,7 +36,7 @@ namespace OmniBonk.Services
 
         public void Host()
         {
-            if (!BeginAttempt("Creating room..."))
+            if (!BeginAttempt("Создание комнаты..."))
             {
                 return;
             }
@@ -52,11 +52,11 @@ namespace OmniBonk.Services
             var normalised = code?.Trim().ToUpperInvariant() ?? "";
             if (string.IsNullOrWhiteSpace(normalised))
             {
-                Fail("Please enter a room code");
+                Fail("Введите код комнаты");
                 return;
             }
 
-            if (!BeginAttempt("Joining room..."))
+            if (!BeginAttempt("Подключение к комнате..."))
             {
                 return;
             }
@@ -73,11 +73,11 @@ namespace OmniBonk.Services
             if (ModConfig.UseSteamTransport.Value)
             {
                 // No Steam lobby browser yet; never fall back silently to the matchmaker.
-                Fail("Quickplay is not available on the Steam transport yet. Host or join by code.");
+                Fail("Быстрая игра пока недоступна для Steam. Создайте лобби или войдите по коду.");
                 return;
             }
 
-            if (!BeginAttempt("Connecting..."))
+            if (!BeginAttempt("Подключение..."))
             {
                 return;
             }
@@ -160,7 +160,7 @@ namespace OmniBonk.Services
 
             if (Plugin.Instance.NetworkHandler.IsConnectedToMatchMaker != true)
             {
-                FailAndReset($"Failed to connect to server: {Plugin.Instance.NetworkHandler.MatchMakerFailureMessage}");
+                FailAndReset($"Не удалось подключиться к серверу: {Plugin.Instance.NetworkHandler.MatchMakerFailureMessage}");
                 yield break;
             }
 
@@ -189,7 +189,7 @@ namespace OmniBonk.Services
             {
                 if (Plugin.Instance.NetworkHandler.IsNetworkInterruptedStatus)
                 {
-                    FailAndReset($"Network interrupted. Please try again: {Plugin.Instance.NetworkHandler.MatchMakerFailureMessage}");
+                    FailAndReset($"Соединение прервано. Попробуйте снова: {Plugin.Instance.NetworkHandler.MatchMakerFailureMessage}");
                     yield break;
                 }
 
@@ -199,7 +199,7 @@ namespace OmniBonk.Services
 
             if (Plugin.Instance.NetworkHandler.HasFoundMatch != true)
             {
-                FailAndReset($"Failed to join: {Plugin.Instance.NetworkHandler.MatchMakerFailureMessage}");
+                FailAndReset($"Не удалось подключиться: {Plugin.Instance.NetworkHandler.MatchMakerFailureMessage}");
                 yield break;
             }
 
@@ -214,7 +214,7 @@ namespace OmniBonk.Services
 
             if (steamLobbyService.State != SteamLobbyState.InLobby)
             {
-                FailAndReset($"Could not create a Steam lobby: {steamLobbyService.DescribeStatus()}");
+                FailAndReset($"Не удалось создать лобби Steam: {steamLobbyService.DescribeStatus()}");
                 yield break;
             }
 
@@ -227,7 +227,7 @@ namespace OmniBonk.Services
 
             if (steamNetSessionService.State != SteamSessionState.Live)
             {
-                FailAndReset(SteamSessionFailure("Could not start hosting"));
+                FailAndReset(SteamSessionFailure("Не удалось запустить хост"));
                 yield break;
             }
 
@@ -249,7 +249,7 @@ namespace OmniBonk.Services
 
             if (steamLobbyService.State != SteamLobbyState.InLobby)
             {
-                FailAndReset($"Could not join room {code}: {steamLobbyService.DescribeStatus()}");
+                FailAndReset($"Не удалось войти в комнату {code}: {steamLobbyService.DescribeStatus()}");
                 yield break;
             }
 
@@ -259,7 +259,7 @@ namespace OmniBonk.Services
 
             if (steamNetSessionService.State != SteamSessionState.Live)
             {
-                FailAndReset(SteamSessionFailure($"Could not join room {code}"));
+                FailAndReset(SteamSessionFailure($"Не удалось войти в комнату {code}"));
                 yield break;
             }
 
@@ -281,7 +281,7 @@ namespace OmniBonk.Services
 
         private string SteamSessionFailure(string prefix) =>
             string.IsNullOrEmpty(steamNetSessionService.StatusMessage)
-                ? $"{prefix}: timed out waiting for Steam."
+                ? $"{prefix}: истекло время ожидания Steam."
                 : $"{prefix}: {steamNetSessionService.StatusMessage}";
 
         private IEnumerator AwaitSteamLobby()
@@ -302,24 +302,24 @@ namespace OmniBonk.Services
 
             if (Plugin.Instance.NetworkHandler.IsConnectedToMatchMaker != true)
             {
-                FailAndReset($"Failed to connect to server: {Plugin.Instance.NetworkHandler.MatchMakerFailureMessage}");
+                FailAndReset($"Не удалось подключиться к серверу: {Plugin.Instance.NetworkHandler.MatchMakerFailureMessage}");
                 yield break;
             }
 
             PlaySelectSfx();
 
             var sharedExp = ModConfig.EnabledSharedExperience.Value
-                ? "<color=green>ON</color>"
-                : "<color=red>OFF</color>";
+                ? "<color=green>ВКЛ</color>"
+                : "<color=red>ВЫКЛ</color>";
             SetState(
                 NetplayConnectState.WaitingForMatch,
-                $"Waiting for a match...\n(You can only match people with shared experience {sharedExp})");
+                $"Поиск матча...\n(Подбор только среди игроков с общим опытом: {sharedExp})");
 
             while (!Plugin.Instance.NetworkHandler.HasFoundMatch.HasValue)
             {
                 if (Plugin.Instance.NetworkHandler.IsNetworkInterruptedStatus)
                 {
-                    FailAndReset($"Network interrupted. Please try again: {Plugin.Instance.NetworkHandler.MatchMakerFailureMessage}");
+                    FailAndReset($"Соединение прервано. Попробуйте снова: {Plugin.Instance.NetworkHandler.MatchMakerFailureMessage}");
                     yield break;
                 }
 
@@ -328,7 +328,7 @@ namespace OmniBonk.Services
 
             if (Plugin.Instance.NetworkHandler.HasFoundMatch != true)
             {
-                FailAndReset($"Failed to find a match: {Plugin.Instance.NetworkHandler.MatchMakerFailureMessage}");
+                FailAndReset($"Не удалось найти матч: {Plugin.Instance.NetworkHandler.MatchMakerFailureMessage}");
                 yield break;
             }
 

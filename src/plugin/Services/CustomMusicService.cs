@@ -44,8 +44,12 @@ namespace OmniBonk.Services
         private sealed class ReadyTrackInfo
         {
             public string Id { get; init; } = string.Empty;
+            public string SourceFileName { get; init; } = string.Empty;
+            public string SourceSha256 { get; init; } = string.Empty;
             public string DisplayName { get; init; } = string.Empty;
             public string CachedWavPath { get; init; } = string.Empty;
+            public double DurationSeconds { get; init; }
+            public bool Enabled { get; init; } = true;
         }
 
         private sealed class CustomTrackRecord
@@ -54,6 +58,8 @@ namespace OmniBonk.Services
             public string DisplayName { get; set; } = string.Empty;
             public string CachedWavPath { get; set; } = string.Empty;
             public string LoadedWavPath { get; set; } = string.Empty;
+            public CustomTrackEntry Entry { get; set; }
+            public bool ReconvertAttempted { get; set; }
             public MusicTrack Track { get; init; }
             public AudioClip Clip { get; set; }
         }
@@ -71,7 +77,7 @@ namespace OmniBonk.Services
         private List<ReadyTrackInfo> readyTracks = new();
         private CancellationTokenSource syncCts;
         private int syncStarted;
-        private volatile bool manifestCustomMusicOnly;
+        private volatile int manifestMusicMode = (int)CustomMusicMode.Both;
         private volatile string selectedCustomTrackId;
         private string lastPlayedCustomTrackId;
         private int vanillaTrackCount;
@@ -82,14 +88,16 @@ namespace OmniBonk.Services
             MusicDirectory = Path.Combine(Paths.ConfigPath, "OmniBonk", "CustomMusic");
             libraryService = new CustomMusicLibraryService(MusicDirectory);
 
+            TryRefreshManifestMode();
+
             if (localizationService is LocalizationService concrete)
             {
-                concrete.LocalizationOverrides.TryAdd(("OmniBonk", "CustomMusicTitle"), "Custom Music");
+                concrete.LocalizationOverrides.TryAdd(("OmniBonk", "CustomMusicTitle"), "Своя музыка");
                 concrete.LocalizationOverrides.TryAdd(("OmniBonk", "CustomMusicDesc"), "♪ {0}");
             }
         }
 
-        public bool IsEnabled => ModConfig.EnableCustomMusic?.Value ?? true;
+        public bool IsEnabled => ResolveActiveMode() != CustomMusicMode.OriginalOnly;
 
         public bool HasReadyTracks
         {
@@ -103,19 +111,62 @@ namespace OmniBonk.Services
         }
 
         public bool IsCustomMusicOnlyActive =>
-            IsEnabled
-            && HasReadyTracks
-            && ((ModConfig.CustomMusicOnly?.Value ?? false) || manifestCustomMusicOnly);
+            HasReadyTracks && ResolveActiveMode() == CustomMusicMode.CustomOnly;
 
         public string SelectedCustomTrackId => selectedCustomTrackId;
 
         public string MusicDirectory { get; }
 
+        private CustomMusicMode ResolveActiveMode()
+        {
+            if (!(ModConfig.EnableCustomMusic?.Value ?? true))
+            {
+                return CustomMusicMode.OriginalOnly;
+            }
+
+            var manifestMode = (CustomMusicMode)manifestMusicMode;
+            if (manifestMode == CustomMusicMode.OriginalOnly)
+            {
+                return CustomMusicMode.OriginalOnly;
+            }
+
+            if ((ModConfig.CustomMusicOnly?.Value ?? false) || manifestMode == CustomMusicMode.CustomOnly)
+            {
+                return CustomMusicMode.CustomOnly;
+            }
+
+            return CustomMusicMode.Both;
+        }
+
+        private void TryRefreshManifestMode()
+        {
+            try
+            {
+                if (File.Exists(libraryService.ManifestPath))
+                {
+                    var manifest = libraryService.LoadManifest();
+                    manifestMusicMode = (int)manifest.ResolveMusicMode();
+                }
+            }
+            catch (Exception ex)
+            {
+                logger?.LogWarning($"[CustomMusic] Failed to read manifest mode: {ex.Message}");
+            }
+        }
+
         public void StartBackgroundSync()
         {
-            if (!IsEnabled)
+            TryRefreshManifestMode();
+
+            if (!(ModConfig.EnableCustomMusic?.Value ?? true))
             {
                 logger.LogInfo("[CustomMusic] Disabled via config (EnableCustomMusic=false).");
+                return;
+            }
+
+            if ((CustomMusicMode)manifestMusicMode == CustomMusicMode.OriginalOnly)
+            {
+                logger.LogInfo("[CustomMusic] Disabled via manifest (MusicMode=OriginalOnly).");
                 return;
             }
 
@@ -155,13 +206,26 @@ namespace OmniBonk.Services
                     {
                         SchemaVersion = 1,
                         CustomMusicOnly = false,
+                        MusicMode = CustomMusicMode.Both.ToString(),
                         Tracks = new List<CustomTrackEntry>()
                     };
                     libraryService.SaveManifest(initialManifest);
                 }
 
                 var manifest = libraryService.ReconcileManifest();
-                manifestCustomMusicOnly = manifest.CustomMusicOnly;
+                var mode = manifest.ResolveMusicMode();
+                manifestMusicMode = (int)mode;
+
+                if (mode == CustomMusicMode.OriginalOnly)
+                {
+                    lock (stateLock)
+                    {
+                        readyTracks = new List<ReadyTrackInfo>();
+                    }
+
+                    logger.LogInfo("[CustomMusic] OriginalOnly mode active in manifest.json — custom tracks skipped.");
+                    return;
+                }
 
                 var discoveredReady = new List<ReadyTrackInfo>();
                 var enabledEntries = manifest.Tracks.Where(t => t != null && t.Enabled).ToList();
@@ -183,10 +247,14 @@ namespace OmniBonk.Services
                         discoveredReady.Add(new ReadyTrackInfo
                         {
                             Id = entry.Id,
+                            SourceFileName = entry.SourceFileName,
+                            SourceSha256 = entry.SourceSha256,
                             DisplayName = string.IsNullOrWhiteSpace(entry.DisplayName)
                                 ? CustomMusicLibraryService.DeriveDisplayName(entry.SourceFileName)
                                 : entry.DisplayName,
-                            CachedWavPath = wavPath
+                            CachedWavPath = wavPath,
+                            DurationSeconds = entry.DurationSeconds,
+                            Enabled = entry.Enabled
                         });
                     }
                     catch (NotSupportedException notSupEx)
@@ -211,7 +279,7 @@ namespace OmniBonk.Services
                 }
 
                 logger.LogInfo(
-                    $"[CustomMusic] {discoveredReady.Count}/{enabledEntries.Count} custom track(s) ready (CustomMusicOnly={manifestCustomMusicOnly}).");
+                    $"[CustomMusic] {discoveredReady.Count}/{enabledEntries.Count} custom track(s) ready (Mode={mode}).");
 
                 MainThreadDispatcher.Enqueue(() =>
                 {
@@ -271,6 +339,17 @@ namespace OmniBonk.Services
             {
                 foreach (var info in snapshot)
                 {
+                    var entrySnapshot = new CustomTrackEntry
+                    {
+                        Id = info.Id,
+                        SourceFileName = info.SourceFileName,
+                        SourceSha256 = info.SourceSha256,
+                        DisplayName = info.DisplayName,
+                        CachedWavFileName = Path.GetFileName(info.CachedWavPath),
+                        DurationSeconds = info.DurationSeconds,
+                        Enabled = info.Enabled
+                    };
+
                     if (!recordsById.TryGetValue(info.Id, out var record) || record.Track == null)
                     {
                         var created = CreateMusicTrackScriptableObject(info);
@@ -284,6 +363,7 @@ namespace OmniBonk.Services
                             Id = info.Id,
                             DisplayName = info.DisplayName,
                             CachedWavPath = info.CachedWavPath,
+                            Entry = entrySnapshot,
                             Track = created
                         };
 
@@ -294,8 +374,14 @@ namespace OmniBonk.Services
                     }
                     else
                     {
+                        if (!string.Equals(record.CachedWavPath, info.CachedWavPath, StringComparison.OrdinalIgnoreCase))
+                        {
+                            record.ReconvertAttempted = false;
+                        }
+
                         record.DisplayName = info.DisplayName;
                         record.CachedWavPath = info.CachedWavPath;
+                        record.Entry = entrySnapshot;
                         record.Track.trackName = info.DisplayName;
                         record.Track.isEnabled = true;
                         record.Track.isInJukebox = true;
@@ -367,8 +453,49 @@ namespace OmniBonk.Services
 
             if (string.IsNullOrWhiteSpace(record.CachedWavPath) || !File.Exists(record.CachedWavPath))
             {
-                logger.LogWarning($"[CustomMusic] Cached WAV missing for '{record.DisplayName}': {record.CachedWavPath}");
-                return;
+                CustomTrackEntry entryToConvert;
+                bool shouldReconvert = false;
+                lock (stateLock)
+                {
+                    if (!record.ReconvertAttempted && record.Entry != null && !string.IsNullOrWhiteSpace(record.Entry.SourceFileName))
+                    {
+                        record.ReconvertAttempted = true;
+                        entryToConvert = record.Entry;
+                        shouldReconvert = true;
+                    }
+                    else
+                    {
+                        entryToConvert = null;
+                    }
+                }
+
+                if (!shouldReconvert)
+                {
+                    logger.LogWarning($"[CustomMusic] Cached WAV missing for '{record.DisplayName}': {record.CachedWavPath}");
+                    return;
+                }
+
+                try
+                {
+                    logger.LogInfo($"[CustomMusic] Cached WAV missing for '{record.DisplayName}', reconverting from source...");
+                    var rebuiltPath = libraryService.EnsureConverted(entryToConvert, CancellationToken.None, forceReconvert: false);
+                    lock (stateLock)
+                    {
+                        record.CachedWavPath = rebuiltPath;
+                        record.LoadedWavPath = string.Empty;
+                    }
+                }
+                catch (Exception reconvEx)
+                {
+                    logger.LogWarning($"[CustomMusic] On-demand reconvert failed for '{record.DisplayName}': {reconvEx.Message}");
+                    return;
+                }
+
+                if (string.IsNullOrWhiteSpace(record.CachedWavPath) || !File.Exists(record.CachedWavPath))
+                {
+                    logger.LogWarning($"[CustomMusic] Cached WAV still missing after reconvert for '{record.DisplayName}': {record.CachedWavPath}");
+                    return;
+                }
             }
 
             try

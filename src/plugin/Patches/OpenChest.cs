@@ -11,11 +11,24 @@ namespace OmniBonk.Patches
     {
         private static readonly Services.ISynchronizationService synchronizationService = Plugin.Services.GetService<Services.ISynchronizationService>();
 
+        [HarmonyPrefix]
+        [HarmonyPatch(nameof(OpenChest.CanPickup))]
+        public static bool CanPickup_Prefix(ref bool __result)
+        {
+            if (synchronizationService.HasNetplaySessionStarted() && Scripts.CameraSwitcher.IsLocalPlayerDeadOrSpectating())
+            {
+                __result = false;
+                return false;
+            }
+
+            return true;
+        }
+
         [HarmonyPostfix]
         [HarmonyPatch(nameof(OpenChest.OnTriggerStay))]
         public static void OnTriggerStay_Postfix(Collider other, OpenChest __instance)
         {
-            if (!synchronizationService.HasNetplaySessionStarted())
+            if (!synchronizationService.HasNetplaySessionStarted() || Scripts.CameraSwitcher.IsLocalPlayerDeadOrSpectating())
             {
                 return;
             }

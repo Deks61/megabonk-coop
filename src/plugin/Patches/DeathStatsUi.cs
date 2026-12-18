@@ -34,7 +34,7 @@ namespace OmniBonk.Patches
                 {
                     var current = text.text;
                     var separator = current.EndsWith("\n") ? "" : "\n";
-                    text.text = $"{current}{separator}Rooms: {endlessRunService.Transitions} / Loops: {endlessRunService.CompletedLoops}\n";
+                    text.text = $"{current}{separator}Комнат: {endlessRunService.Transitions} / Кругов: {endlessRunService.CompletedLoops}\n";
                 }
             }
 

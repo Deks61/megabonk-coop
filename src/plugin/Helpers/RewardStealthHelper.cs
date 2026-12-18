@@ -149,7 +149,7 @@ namespace OmniBonk.Helpers
                 ApplyStealth(player, key);
             }
 
-            UpdateStatusText("Invisible & Protected", Color.cyan, uiParentForText);
+            UpdateStatusText("Невидим и неуязвим", Color.cyan, uiParentForText);
             activeCoroutine = CoroutineRunner.Instance.Run(WatchdogRoutine());
         }
 
@@ -398,7 +398,7 @@ namespace OmniBonk.Helpers
                     yield break;
                 }
 
-                UpdateStatusText($"Visible in {timer:F2}s", Color.white, uiParent);
+                UpdateStatusText($"Видим через {timer:F2}с", Color.white, uiParent);
                 yield return null;
                 timer -= Time.unscaledDeltaTime;
             }
@@ -501,6 +501,7 @@ namespace OmniBonk.Helpers
                     var go = new GameObject("RewardStealthInfoText");
                     UnityEngine.Object.DontDestroyOnLoad(go);
                     statusText = go.AddComponent<TextMeshProUGUI>();
+                    UiFontHelper.ApplyGameFont(statusText);
                 }
 
                 if (statusText == null)

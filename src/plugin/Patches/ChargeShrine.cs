@@ -25,6 +25,11 @@ namespace OmniBonk.Patches
                 return true;
             }
 
+            if (Scripts.CameraSwitcher.IsLocalPlayerDeadOrSpectating())
+            {
+                return false;
+            }
+
             var shrineNetplayId = DynamicData.For(__instance.gameObject).Get<uint?>("netplayId");
 
             if (shrineNetplayId.HasValue)
@@ -52,12 +57,17 @@ namespace OmniBonk.Patches
                 return true;
             }
 
-            if (synchronizationService.IsServerMode() ?? false)
+            if (SynchronizationService.IsApplyingHostShrineCompletion)
             {
                 return true;
             }
 
-            if (SynchronizationService.IsApplyingHostShrineCompletion)
+            if (Scripts.CameraSwitcher.IsLocalPlayerDeadOrSpectating())
+            {
+                return false;
+            }
+
+            if (synchronizationService.IsServerMode() ?? false)
             {
                 return true;
             }

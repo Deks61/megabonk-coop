@@ -1,5 +1,6 @@
 ﻿using Assets.Scripts.Actors;
 using Assets.Scripts.Inventory__Items__Pickups;
+using Assets.Scripts.Menu.Shop;
 using Assets.Scripts.Utility;
 using HarmonyLib;
 using OmniBonk.Helpers;
@@ -58,7 +59,89 @@ namespace OmniBonk.Patches
                 return;
             }
 
+            if (playerManagerService.IsRemotePlayerHealth(__instance))
+            {
+                return;
+            }
+
             synchronizationService.OnPlayerDied();
+        }
+
+        private static bool IsRemoteOrInRemoteContext(PlayerHealth instance)
+        {
+            if (synchronizationService == null || !synchronizationService.HasNetplaySessionStarted())
+            {
+                return false;
+            }
+
+            return playerManagerService.IsRemotePlayerHealth(instance)
+                || playerManagerService.HasActiveRemoteNetplayerContext();
+        }
+
+        private static bool IsRemote(PlayerHealth instance)
+        {
+            if (synchronizationService == null || !synchronizationService.HasNetplaySessionStarted())
+            {
+                return false;
+            }
+
+            return playerManagerService.IsRemotePlayerHealth(instance);
+        }
+
+        [HarmonyPrefix]
+        [HarmonyPatch(nameof(PlayerHealth.OnStatUpdate))]
+        public static bool OnStatUpdate_Prefix(PlayerHealth __instance, EStat stat)
+        {
+            return !IsRemoteOrInRemoteContext(__instance);
+        }
+
+        [HarmonyPrefix]
+        [HarmonyPatch(nameof(PlayerHealth.OnLevelUp))]
+        public static bool OnLevelUp_Prefix(PlayerHealth __instance, int lvl)
+        {
+            return !IsRemoteOrInRemoteContext(__instance);
+        }
+
+        [HarmonyPrefix]
+        [HarmonyPatch(nameof(PlayerHealth.UpdateMaxValues))]
+        public static bool UpdateMaxValues_Prefix(PlayerHealth __instance)
+        {
+            return !IsRemoteOrInRemoteContext(__instance);
+        }
+
+        [HarmonyPrefix]
+        [HarmonyPatch(nameof(PlayerHealth.Heal))]
+        public static bool Heal_Prefix(PlayerHealth __instance, float amount, bool allowOverheal)
+        {
+            return !IsRemote(__instance);
+        }
+
+        [HarmonyPrefix]
+        [HarmonyPatch(nameof(PlayerHealth.UpdateRegenValues))]
+        public static bool UpdateRegenValues_Prefix(PlayerHealth __instance, float forceValue)
+        {
+            return !IsRemote(__instance);
+        }
+
+        [HarmonyPrefix]
+        [HarmonyPatch(nameof(PlayerHealth.UpdateHealthRegen))]
+        public static bool UpdateHealthRegen_Prefix(PlayerHealth __instance)
+        {
+            return !IsRemote(__instance);
+        }
+
+        [HarmonyPrefix]
+        [HarmonyPatch(nameof(PlayerHealth.OnPickup))]
+        public static bool OnPickup_Prefix(PlayerHealth __instance, Pickup pickup)
+        {
+            return !IsRemote(__instance);
+        }
+
+        [HarmonyPrefix]
+        [HarmonyPatch(nameof(PlayerHealth.OnPlayerLanded))]
+        public static bool OnPlayerLanded_Prefix(PlayerHealth __instance, float speed)
+        {
+            return !IsRemote(__instance);
         }
 
         [HarmonyPrefix]

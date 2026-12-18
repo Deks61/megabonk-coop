@@ -178,7 +178,11 @@ namespace OmniBonk.Patches
             friendliesInfoDisplay.transform.SetAsLastSibling();
 
             var mode = Plugin.Instance.Mode;
-            var roleText = mode.Role.ToString();
+            var roleText = mode.Role == Role.Host
+                ? "Хост"
+                : mode.Role == Role.Client
+                    ? "Клиент"
+                    : mode.Role.ToString();
 
             var textObj = new GameObject("InfoText");
             textObj.transform.SetParent(friendliesInfoDisplay.transform, false);
@@ -191,15 +195,16 @@ namespace OmniBonk.Patches
             textRectTransform.sizeDelta = new Vector2(0f, 250f);
 
             var text = textObj.AddComponent<TextMeshProUGUI>();
-            text.text = $"Role: {roleText}\nCode: ******";
+            UiFontHelper.ApplyGameFont(text);
+            text.text = $"Роль: {roleText}\nКод: ******";
             var sharedExpValue = Plugin.Instance.Mode.Role == Role.Host ? ModConfig.EnabledSharedExperience.Value : Plugin.Instance.Mode.EnabledSharedExperience;
             if (sharedExpValue.HasValue)
             {
                 var sharedExpStatus = sharedExpValue.Value
-                ? "<color=green>ON</color>"
-                : "<color=red>OFF</color>";
+                ? "<color=green>ВКЛ</color>"
+                : "<color=red>ВЫКЛ</color>";
 
-                text.text += $"\nShared Experience: {sharedExpStatus}";
+                text.text += $"\nОбщий опыт: {sharedExpStatus}";
             }
             text.enableWordWrapping = false;
             text.alignment = TextAlignmentOptions.TopLeft;
@@ -244,7 +249,7 @@ namespace OmniBonk.Patches
             });
 
             var textWrapper = copyButtonObj.GetComponent<ButtonTextWrapper>();
-            textWrapper.t_text.text = "Copy Code";
+            textWrapper.t_text.text = "Копировать код";
             textWrapper.t_text.fontSize = 25;
 
             var copyButtonRect = copyButtonObj.GetComponent<RectTransform>();
@@ -311,7 +316,8 @@ namespace OmniBonk.Patches
             textRectTransform.sizeDelta = new Vector2(0f, 80f);
 
             var text = textObj.AddComponent<TextMeshProUGUI>();
-            text.text = "Waiting for players to be ready...";
+            UiFontHelper.ApplyGameFont(text);
+            text.text = "Ожидание готовности игроков...";
             text.enableWordWrapping = false;
             text.alignment = TextAlignmentOptions.TopRight;
             text.fontSize = 36;
@@ -330,7 +336,7 @@ namespace OmniBonk.Patches
             int readyCount = udpClientService.GetCurrentReadyPeersCount();
             int totalCount = playerManagerService.GetAllPlayers().Count() - 1;
 
-            text.text = $"Waiting for players to be ready...\nReady: {readyCount}/{totalCount}";
+            text.text = $"Ожидание готовности игроков...\nГотово: {readyCount}/{totalCount}";
         }
 
         private static void DestroyReadyStatusDisplay()

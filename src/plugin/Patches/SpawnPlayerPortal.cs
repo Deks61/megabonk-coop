@@ -62,6 +62,7 @@ namespace OmniBonk.Patches
             if (synchronizeText == null)
             {
                 synchronizeText = new GameObject("synchronizeText").AddComponent<TMPro.TextMeshProUGUI>();
+                UiFontHelper.ApplyGameFont(synchronizeText);
             }
 
             synchronizeText.enabled = true;
@@ -71,7 +72,7 @@ namespace OmniBonk.Patches
             synchronizeText.rectTransform.pivot = new Vector2(0.5f, 0.5f);
             synchronizeText.rectTransform.anchoredPosition = new Vector2(0, 0);
             synchronizeText.alignment = TMPro.TextAlignmentOptions.Center;
-            synchronizeText.text = "Waiting for other players";
+            synchronizeText.text = "Ожидание других игроков...";
             synchronizeText.fontSize = 48;
 
             dotAnimTimer = 0f;
@@ -105,7 +106,7 @@ namespace OmniBonk.Patches
                         dotAnimTimer = 0f;
                         dotCount = (dotCount + 1) % 4;
                         string dots = new string('.', dotCount);
-                        synchronizeText.text = $"Waiting for other players {dots}";
+                        synchronizeText.text = $"Ожидание других игроков{dots}";
                     }
 
                     Plugin.Log.LogInfo("Lobby not ready yet, waiting...");

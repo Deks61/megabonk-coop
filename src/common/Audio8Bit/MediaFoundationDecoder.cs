@@ -12,6 +12,8 @@ namespace OmniBonk.Common.Audio8Bit
     /// </summary>
     public static class MediaFoundationDecoder
     {
+        public const int LongPathThreshold = 248;
+
         private const uint MfVersion = 0x00020070;
         private const uint MfStartupNoSocket = 0x1;
         private const uint MfSourceReaderAllStreams = 0xFFFFFFFE;
@@ -50,7 +52,8 @@ namespace OmniBonk.Common.Audio8Bit
                 throw new ArgumentException("Audio file path cannot be null or whitespace.", nameof(filePath));
             }
 
-            if (!File.Exists(filePath))
+            string ioPath = NormalizeIoPath(filePath);
+            if (!File.Exists(ioPath))
             {
                 throw new FileNotFoundException($"Audio file not found: {filePath}", filePath);
             }
@@ -66,6 +69,7 @@ namespace OmniBonk.Common.Audio8Bit
             }
 
             string extension = Path.GetExtension(filePath);
+            string? tempCopyPath = null;
             bool mfStarted = false;
             IMFSourceReader? reader = null;
             IMFMediaType? requestedType = null;
@@ -73,11 +77,13 @@ namespace OmniBonk.Common.Audio8Bit
 
             try
             {
+                string sourcePathForMf = PrepareSourcePathForMediaFoundation(filePath, out tempCopyPath);
+
                 int hr = MFStartup(MfVersion, MfStartupNoSocket);
                 ThrowIfFailed(hr, filePath, extension, "MFStartup");
                 mfStarted = true;
 
-                hr = MFCreateSourceReaderFromURL(filePath, IntPtr.Zero, out reader);
+                hr = MFCreateSourceReaderFromURL(sourcePathForMf, IntPtr.Zero, out reader);
                 ThrowIfFailed(hr, filePath, extension, "MFCreateSourceReaderFromURL");
                 if (reader == null)
                 {
@@ -206,6 +212,70 @@ namespace OmniBonk.Common.Audio8Bit
                 {
                     MFShutdown();
                 }
+
+                if (tempCopyPath != null)
+                {
+                    TryDeleteTempFile(tempCopyPath);
+                }
+            }
+        }
+
+        public static string PrepareSourcePathForMediaFoundation(string filePath, out string? tempCopyPath)
+        {
+            if (filePath.Length < LongPathThreshold)
+            {
+                tempCopyPath = null;
+                return filePath;
+            }
+
+            string extension = Path.GetExtension(filePath);
+            if (extension.Length > 16)
+            {
+                extension = string.Empty;
+            }
+
+            string tempPath = Path.Combine(Path.GetTempPath(), $"ob_mf_{Guid.NewGuid():N}{extension}");
+            string sourceIoPath = NormalizeIoPath(filePath);
+            File.Copy(sourceIoPath, tempPath, overwrite: true);
+            tempCopyPath = tempPath;
+            return tempPath;
+        }
+
+        private static string NormalizeIoPath(string filePath)
+        {
+            if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
+                || filePath.Length < LongPathThreshold
+                || filePath.StartsWith(@"\\?\", StringComparison.Ordinal))
+            {
+                return filePath;
+            }
+
+            string fullPath = Path.GetFullPath(filePath);
+            if (fullPath.StartsWith(@"\\?\", StringComparison.Ordinal))
+            {
+                return fullPath;
+            }
+
+            if (fullPath.StartsWith(@"\\", StringComparison.Ordinal))
+            {
+                return @"\\?\UNC\" + fullPath.Substring(2);
+            }
+
+            return @"\\?\" + fullPath;
+        }
+
+        private static void TryDeleteTempFile(string path)
+        {
+            try
+            {
+                if (File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+            }
+            catch
+            {
+                // Never mask original decoding errors during temp cleanup.
             }
         }
 

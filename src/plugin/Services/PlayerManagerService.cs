@@ -88,6 +88,8 @@ namespace OmniBonk.Services
         void SetSeed(int seed);
         public int GetSeed();
         public bool IsRemotePlayerHealth(PlayerHealth instance);
+        public bool IsRemotePlayerInventory(PlayerInventory instance);
+        public bool HasActiveRemoteNetplayerContext();
         public bool IsRemoteTomeInventory(TomeInventory instance);
         public bool IsANetPlayerAbility(PassiveAbilityBullseye instance);
         public bool IsRemoteItem(ItemGhost instance);
@@ -139,13 +141,40 @@ namespace OmniBonk.Services
 
         public bool IsRemotePlayerHealth(PlayerHealth instance)
         {
-            var player = GameManager.Instance.player;
-            if (player == null || player.inventory == null)
+            var localHealth = GameManager.Instance?.player?.inventory?.playerHealth;
+            if (localHealth == null)
             {
                 logger.LogWarning("Local player or inventory is null when checking remote PlayerHealth.");
                 return false;
             }
-            return instance != player.inventory.playerHealth;
+            if (instance == null)
+            {
+                return false;
+            }
+            // By native pointer: one native object may have several managed wrappers.
+            return instance.Pointer != localHealth.Pointer;
+        }
+
+        public bool IsRemotePlayerInventory(PlayerInventory instance)
+        {
+            var localInventory = GameManager.Instance?.player?.inventory;
+            if (localInventory == null)
+            {
+                logger.LogWarning("Local player or inventory is null when checking remote PlayerInventory.");
+                return false;
+            }
+            if (instance == null)
+            {
+                return false;
+            }
+            // By native pointer: one native object may have several managed wrappers.
+            return instance.Pointer != localInventory.Pointer;
+        }
+
+        public bool HasActiveRemoteNetplayerContext()
+        {
+            var activeRequestId = PeakNetplayerPositionRequest();
+            return activeRequestId.HasValue && IsRemoteConnectionId(activeRequestId.Value);
         }
 
         public bool IsRemoteTomeInventory(TomeInventory instance)

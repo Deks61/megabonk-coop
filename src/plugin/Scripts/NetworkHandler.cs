@@ -456,7 +456,7 @@ namespace OmniBonk.Scripts
             {
                 if (Plugin.Instance.Mode.Mode == Common.Models.NetworkModeType.Random)
                 {
-                    matchMakerFailureMessage = "Failed to establish P2P connection.";
+                    matchMakerFailureMessage = "Не удалось установить P2P-соединение.";
                 }
                 IsNetworkInterrupted = true;
             }

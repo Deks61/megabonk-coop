@@ -54,7 +54,8 @@ namespace OmniBonk.Scripts.Modal
             rectTransform.sizeDelta = new Vector2(600, 60);
 
             var text = titleObj.AddComponent<TextMeshProUGUI>();
-            text.text = $"{MyPluginInfo.PLUGIN_NAME} : What's New ?";
+            UiFontHelper.ApplyGameFont(text);
+            text.text = $"{MyPluginInfo.PLUGIN_NAME}: Что нового?";
             text.alignment = TextAlignmentOptions.Center;
             text.fontSize = 30;
             text.fontStyle = FontStyles.Bold;
@@ -121,6 +122,7 @@ namespace OmniBonk.Scripts.Modal
             textRect.sizeDelta = new Vector2(0, 800);
 
             var tmp = textObj.AddComponent<TextMeshProUGUI>();
+            UiFontHelper.ApplyGameFont(tmp);
             tmp.text = changelogText;
             tmp.alignment = TextAlignmentOptions.TopLeft;
             tmp.fontSize = 25;
@@ -165,7 +167,7 @@ namespace OmniBonk.Scripts.Modal
 
             var sb = new StringBuilder();
 
-            sb.AppendLine("<color=#00D9FF><size=25>Thanks for playing!</size></color>");
+            sb.AppendLine("<color=#00D9FF><size=25>Спасибо за игру!</size></color>");
             sb.AppendLine();
             sb.AppendLine("<color=#555555>────────────────────────</color>");
             sb.AppendLine();
@@ -261,7 +263,7 @@ namespace OmniBonk.Scripts.Modal
             closeButton.SetOnClickAction(OnCloseClicked);
 
             var textWrapper = buttonObj.GetComponent<ButtonTextWrapper>();
-            textWrapper.t_text.text = "Got it!";
+            textWrapper.t_text.text = "Понятно!";
             textWrapper.t_text.fontSize = 36;
 
             var rectTransform = buttonObj.GetComponent<RectTransform>();

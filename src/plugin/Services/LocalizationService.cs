@@ -14,24 +14,24 @@ namespace OmniBonk.Services
     {
         public readonly Dictionary<(string, string), string> LocalizationOverrides = new()
         {
-            { ("OmniBonk", "MatchSuccess"), "Match" },
-            { ("OmniBonk", "MatchSuccessDesc"), "Joined as {0} a lobby of {1} players successfully!" },
-            { ("OmniBonk", "PlayerDisconnected"), "Disconnected" },
-            { ("OmniBonk", "PlayerDisconnected_Description"), "Player {0} disconnected" },
-            { ("OmniBonk", "AllPlayerDisconnected"), "Disconnected" },
-            { ("OmniBonk", "AllPlayerDisconnected_Description"), "All players left!" },
-            { ("OmniBonk", "HostDisconnected"), "Disconnected" },
-            { ("OmniBonk", "HostDisconnected_Description"), "Host left!" },
-            { ("OmniBonk", "ClientDisconnected"), "Disconnected" },
-            { ("OmniBonk", "ClientDisconnected_Description"), "Client disconnected" },
-            { ("OmniBonk", "FriendliesHostSuccess"), "Friendlies" },
-            { ("OmniBonk", "FriendliesHostSuccessDesc"), "Hosting a friendly lobby" },
-            { ("OmniBonk", "FriendliesClientSuccess"), "Friendlies" },
-            { ("OmniBonk", "FriendliesClientSuccessDesc"), "Joined {0} lobby" },
-            { ("OmniBonk", "FriendliesClientJoinSuccess"), "Friendlies" },
-            { ("OmniBonk", "FriendliesClientJoinSuccessDesc"), "{0} joined " },
-            { ("OmniBonk", "VersionMismatch"), "Different version" },
-            { ("OmniBonk", "VersionMismatch_Description"), "{0} has a different mod version. Everyone needs the same version to start." }
+            { ("OmniBonk", "MatchSuccess"), "Матч" },
+            { ("OmniBonk", "MatchSuccessDesc"), "Вы вошли как {0} в лобби ({1} игр.)!" },
+            { ("OmniBonk", "PlayerDisconnected"), "Отключение" },
+            { ("OmniBonk", "PlayerDisconnected_Description"), "Игрок {0} отключился" },
+            { ("OmniBonk", "AllPlayerDisconnected"), "Отключение" },
+            { ("OmniBonk", "AllPlayerDisconnected_Description"), "Все игроки покинули лобби!" },
+            { ("OmniBonk", "HostDisconnected"), "Отключение" },
+            { ("OmniBonk", "HostDisconnected_Description"), "Хост отключился!" },
+            { ("OmniBonk", "ClientDisconnected"), "Отключение" },
+            { ("OmniBonk", "ClientDisconnected_Description"), "Клиент отключился" },
+            { ("OmniBonk", "FriendliesHostSuccess"), "Кооп-лобби" },
+            { ("OmniBonk", "FriendliesHostSuccessDesc"), "Лобби создано" },
+            { ("OmniBonk", "FriendliesClientSuccess"), "Кооп-лобби" },
+            { ("OmniBonk", "FriendliesClientSuccessDesc"), "Вы вошли в лобби {0}" },
+            { ("OmniBonk", "FriendliesClientJoinSuccess"), "Кооп-лобби" },
+            { ("OmniBonk", "FriendliesClientJoinSuccessDesc"), "{0} присоединился" },
+            { ("OmniBonk", "VersionMismatch"), "Несовпадение версий" },
+            { ("OmniBonk", "VersionMismatch_Description"), "У игрока {0} другая версия мода. Для старта у всех должна быть одинаковая версия." }
         };
 
         private readonly Queue<IEnumerable<string>> NextLocalizedDescription = new();

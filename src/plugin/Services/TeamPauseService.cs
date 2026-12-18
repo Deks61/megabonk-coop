@@ -5,6 +5,7 @@ using OmniBonk.Common.Messages;
 using OmniBonk.Common.Messages.GameNetworkMessages;
 using OmniBonk.Common.Models;
 using OmniBonk.Configuration;
+using OmniBonk.Helpers;
 using OmniBonk.Patches;
 using TMPro;
 using UnityEngine;
@@ -104,7 +105,7 @@ namespace OmniBonk.Services
 
             var localId = playerManagerService.GetLocalConnectionId();
             var localPlayer = playerManagerService.GetLocalPlayer();
-            var localName = string.IsNullOrWhiteSpace(localPlayer?.Name) ? $"Player {localId}" : localPlayer.Name;
+            var localName = string.IsNullOrWhiteSpace(localPlayer?.Name) ? $"Игрок {localId}" : localPlayer.Name;
 
             if (sync.IsServerMode() == true)
             {
@@ -142,7 +143,7 @@ namespace OmniBonk.Services
             if (sync.IsServerMode() == true)
             {
                 var requesterName = string.IsNullOrWhiteSpace(message.TriggeredByName)
-                    ? (playerManagerService.GetPlayer(message.TriggeredById)?.Name ?? $"Player {message.TriggeredById}")
+                    ? (playerManagerService.GetPlayer(message.TriggeredById)?.Name ?? $"Игрок {message.TriggeredById}")
                     : message.TriggeredByName;
                 var authoritative = state.ApplyHostToggle(message.TriggeredById, requesterName, message.IsPaused);
                 authoritative.Reason = message.Reason ?? string.Empty;
@@ -292,6 +293,7 @@ namespace OmniBonk.Services
             textRect.offsetMax = new Vector2(-14f, -4f);
 
             bannerText = textGo.AddComponent<TextMeshProUGUI>();
+            UiFontHelper.ApplyGameFont(bannerText);
             bannerText.fontSize = 22f;
             bannerText.fontStyle = FontStyles.Bold;
             bannerText.alignment = TextAlignmentOptions.Center;
@@ -308,7 +310,7 @@ namespace OmniBonk.Services
             }
 
             var who = string.IsNullOrWhiteSpace(state.PausedByName)
-                ? $"Player {state.PausedByConnectionId}"
+                ? $"Игрок {state.PausedByConnectionId}"
                 : state.PausedByName;
             var key = ModConfig.ParseKeyCode(ModConfig.TeamPauseKey, KeyCode.F9);
             bannerText.text = $"⏸ ПАУЗА КОМАНДЫ — {who} ({key})";

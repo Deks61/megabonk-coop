@@ -15,6 +15,7 @@ namespace OmniBonk.Helpers
             {
                 var go = new GameObject("ScreenTextHelper");
                 textComponent = go.AddComponent<TMPro.TextMeshProUGUI>();
+                UiFontHelper.ApplyGameFont(textComponent);
             }
 
             textComponent.text = text;

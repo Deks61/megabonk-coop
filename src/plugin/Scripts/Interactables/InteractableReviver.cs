@@ -84,7 +84,7 @@ namespace OmniBonk.Scripts.Interactables
         public string GetFullName()
         {
             var owner = playerManagerService.GetPlayer(ownerId);
-            return owner != null ? $"{owner.Name} Ghost" : $"Player {ownerId} Ghost";
+            return owner != null ? $"Призрак {owner.Name}" : $"Призрак игрока {ownerId}";
         }
 
         public override bool CanInteract()
@@ -94,7 +94,7 @@ namespace OmniBonk.Scripts.Interactables
 
         public override string GetInteractString()
         {
-            return "REVIVE!";
+            return "ВОЗРОДИТЬ!";
         }
 
         private void OnEnemyDied(Enemy enemy, DamageContainer dc)

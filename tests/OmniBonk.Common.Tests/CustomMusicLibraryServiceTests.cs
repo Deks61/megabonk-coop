@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using OmniBonk.Common.Audio8Bit;
 
@@ -223,6 +224,239 @@ namespace OmniBonk.Common.Tests
                 double rms = Math.Sqrt(sumSq / (end - start));
                 double targetRms = Math.Pow(10.0, -14.0 / 20.0);
                 Assert.InRange(rms, targetRms * 0.85, targetRms * 1.15);
+            }
+            finally
+            {
+                CleanupDir(tempDir);
+            }
+        }
+
+        [Fact]
+        public void CustomMusicMode_ResolveAndSet_BackwardCompatibleWithCustomMusicOnly()
+        {
+            var defaultManifest = new CustomMusicManifest();
+            Assert.Equal(CustomMusicMode.Both, defaultManifest.ResolveMusicMode());
+
+            var legacyCustomOnly = new CustomMusicManifest { CustomMusicOnly = true, MusicMode = null };
+            Assert.Equal(CustomMusicMode.CustomOnly, legacyCustomOnly.ResolveMusicMode());
+
+            var legacyMixed = new CustomMusicManifest { CustomMusicOnly = false, MusicMode = null };
+            Assert.Equal(CustomMusicMode.Both, legacyMixed.ResolveMusicMode());
+
+            var invalidMode = new CustomMusicManifest { CustomMusicOnly = true, MusicMode = "UnknownMode" };
+            Assert.Equal(CustomMusicMode.CustomOnly, invalidMode.ResolveMusicMode());
+
+            defaultManifest.SetMusicMode(CustomMusicMode.OriginalOnly);
+            Assert.Equal("OriginalOnly", defaultManifest.MusicMode);
+            Assert.False(defaultManifest.CustomMusicOnly);
+            Assert.Equal(CustomMusicMode.OriginalOnly, defaultManifest.ResolveMusicMode());
+
+            defaultManifest.SetMusicMode(CustomMusicMode.CustomOnly);
+            Assert.Equal("CustomOnly", defaultManifest.MusicMode);
+            Assert.True(defaultManifest.CustomMusicOnly);
+            Assert.Equal(CustomMusicMode.CustomOnly, defaultManifest.ResolveMusicMode());
+
+            defaultManifest.SetMusicMode(CustomMusicMode.Both);
+            Assert.Equal("Both", defaultManifest.MusicMode);
+            Assert.False(defaultManifest.CustomMusicOnly);
+            Assert.Equal(CustomMusicMode.Both, defaultManifest.ResolveMusicMode());
+        }
+
+        [Fact]
+        public void LoadManifest_MigratesLegacyNesClassicSuffixToOrig_AndSaves()
+        {
+            string tempDir = CreateTempDir();
+            try
+            {
+                var service = new CustomMusicLibraryService(tempDir);
+                service.EnsureDirectoriesExist();
+
+                string wavPath = Path.Combine(tempDir, "retro_level.wav");
+                WriteSyntheticStereoWav(wavPath, durationSeconds: 0.3);
+                string sha = CustomMusicLibraryService.ComputeFileSha256Hex(wavPath);
+                string sha12 = sha.Substring(0, 12);
+
+                string json = $$"""
+                {
+                  "SchemaVersion": 1,
+                  "CustomMusicOnly": false,
+                  "Tracks": [
+                    {
+                      "Id": "retro_level_{{sha.Substring(0, 8)}}",
+                      "SourceFileName": "retro_level.wav",
+                      "DisplayName": "Retro Level",
+                      "SourceSha256": "{{sha}}",
+                      "CachedWavFileName": "{{sha12}}_nesclassic.wav",
+                      "DurationSeconds": 42.5,
+                      "Enabled": true
+                    }
+                  ]
+                }
+                """;
+                File.WriteAllText(service.ManifestPath, json);
+
+                var loaded = service.LoadManifest();
+                var entry = Assert.Single(loaded.Tracks);
+                Assert.Equal($"{sha12}_orig.wav", entry.CachedWavFileName);
+                Assert.Equal(0.0, entry.DurationSeconds);
+
+                string persisted = File.ReadAllText(service.ManifestPath);
+                Assert.Contains($"{sha12}_orig.wav", persisted, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("_nesclassic.wav", persisted, StringComparison.OrdinalIgnoreCase);
+            }
+            finally
+            {
+                CleanupDir(tempDir);
+            }
+        }
+
+        [Fact]
+        public async Task ClearCache_And_ForceReconvert_RebuildCacheCleanly()
+        {
+            string tempDir = CreateTempDir();
+            try
+            {
+                var service = new CustomMusicLibraryService(tempDir);
+                string wavPath = Path.Combine(tempDir, "theme.wav");
+                WriteSyntheticStereoWav(wavPath, durationSeconds: 0.3);
+
+                var manifest = service.ReconcileManifest();
+                var entry = Assert.Single(manifest.Tracks);
+                string cachePath = await service.EnsureConvertedAsync(entry);
+                Assert.True(File.Exists(cachePath));
+
+                // Drop a stale legacy cache file as well.
+                string stalePath = Path.Combine(service.CacheDirectory, "001122334455_nesclassic.wav");
+                File.WriteAllBytes(stalePath, new byte[128]);
+
+                // Force reconvert rewrites existing cache even without clearing.
+                DateTime oldTime = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+                File.SetLastWriteTimeUtc(cachePath, oldTime);
+                await service.EnsureConvertedAsync(entry, CancellationToken.None, forceReconvert: true);
+                Assert.True(File.GetLastWriteTimeUtc(cachePath) > oldTime);
+
+                // ClearCache removes all wav files and resets durations.
+                int deleted = service.ClearCache();
+                Assert.Equal(2, deleted);
+                Assert.False(File.Exists(cachePath));
+                Assert.False(File.Exists(stalePath));
+
+                var afterClear = service.LoadManifest();
+                Assert.Equal(0.0, afterClear.Tracks[0].DurationSeconds);
+            }
+            finally
+            {
+                CleanupDir(tempDir);
+            }
+        }
+
+        [Fact]
+        public async Task CrossProcessMutex_CoordinatesAccess_AndHandlesAbandonedMutex()
+        {
+            string tempDir = CreateTempDir();
+            try
+            {
+                var service = new CustomMusicLibraryService(tempDir);
+                var manifest = new CustomMusicManifest();
+                manifest.SetMusicMode(CustomMusicMode.CustomOnly);
+
+                // Hold the named mutex on another thread; SaveManifest must wait until released.
+                using var holderReady = new ManualResetEventSlim(false);
+                using var releaseHolder = new ManualResetEventSlim(false);
+                var holderTask = Task.Run(() =>
+                {
+                    using var m = new Mutex(false, CustomMusicLibraryService.CrossProcessMutexName);
+                    bool got = false;
+                    try
+                    {
+                        got = m.WaitOne(TimeSpan.FromSeconds(5));
+                        holderReady.Set();
+                        releaseHolder.Wait(TimeSpan.FromSeconds(5));
+                    }
+                    finally
+                    {
+                        if (got) m.ReleaseMutex();
+                    }
+                });
+
+                Assert.True(holderReady.Wait(TimeSpan.FromSeconds(5)));
+
+                var saveTask = Task.Run(() => service.SaveManifest(manifest));
+                var completedFirst = await Task.WhenAny(saveTask, Task.Delay(150));
+                Assert.NotSame(saveTask, completedFirst);
+
+                releaseHolder.Set();
+                await Task.WhenAll(holderTask, saveTask);
+
+                Assert.Equal(CustomMusicMode.CustomOnly, service.LoadManifest().ResolveMusicMode());
+
+                // Simulate an abandoned mutex by exiting a thread without calling ReleaseMutex.
+                var abandonDone = new ManualResetEventSlim(false);
+                var abandonThread = new Thread(() =>
+                {
+                    var m = new Mutex(false, CustomMusicLibraryService.CrossProcessMutexName);
+                    m.WaitOne(TimeSpan.FromSeconds(5));
+                    abandonDone.Set();
+                    // Intentionally do not release so OS marks mutex abandoned on thread exit.
+                });
+                abandonThread.Start();
+                Assert.True(abandonDone.Wait(TimeSpan.FromSeconds(5)));
+                abandonThread.Join();
+
+                // LoadManifest must catch AbandonedMutexException and succeed.
+                var recovered = service.LoadManifest();
+                Assert.Equal(CustomMusicMode.CustomOnly, recovered.ResolveMusicMode());
+            }
+            finally
+            {
+                CleanupDir(tempDir);
+            }
+        }
+
+        [Fact]
+        public void MediaFoundationDecoder_PrepareSourcePath_HandlesShortAndLongPaths()
+        {
+            string tempDir = CreateTempDir();
+            try
+            {
+                string shortPath = Path.Combine(tempDir, "short.mp3");
+                File.WriteAllBytes(shortPath, new byte[] { 1, 2, 3, 4 });
+
+                string shortResult = MediaFoundationDecoder.PrepareSourcePathForMediaFoundation(shortPath, out string? shortTemp);
+                Assert.Equal(shortPath, shortResult);
+                Assert.Null(shortTemp);
+
+                // Build a real file whose path exceeds Windows MAX_PATH (260 chars).
+                string nestedDir = Path.Combine(tempDir, new string('a', 80), new string('b', 80), new string('c', 80));
+                string ioNestedDir = OperatingSystem.IsWindows() ? @"\\?\" + nestedDir : nestedDir;
+                Directory.CreateDirectory(ioNestedDir);
+
+                string longFileName = new string('d', 40) + ".mp3";
+                string longPath = Path.Combine(nestedDir, longFileName);
+                string ioLongPath = OperatingSystem.IsWindows() ? @"\\?\" + longPath : longPath;
+                Assert.True(longPath.Length >= MediaFoundationDecoder.LongPathThreshold);
+
+                byte[] payload = { 0x49, 0x44, 0x33, 0x03, 0x00, 0x00 };
+                File.WriteAllBytes(ioLongPath, payload);
+
+                string? tempCopy = null;
+                try
+                {
+                    string mfPath = MediaFoundationDecoder.PrepareSourcePathForMediaFoundation(longPath, out tempCopy);
+                    Assert.NotNull(tempCopy);
+                    Assert.Equal(tempCopy, mfPath);
+                    Assert.True(mfPath.Length < MediaFoundationDecoder.LongPathThreshold);
+                    Assert.EndsWith(".mp3", mfPath, StringComparison.OrdinalIgnoreCase);
+                    Assert.True(File.Exists(mfPath));
+                    Assert.Equal(payload, File.ReadAllBytes(mfPath));
+                }
+                finally
+                {
+                    if (tempCopy != null && File.Exists(tempCopy))
+                    {
+                        File.Delete(tempCopy);
+                    }
+                }
             }
             finally
             {

@@ -1,11 +1,14 @@
 using Assets.Scripts.Actors.Enemies;
 using Assets.Scripts.Utility;
+using Il2CppInterop.Runtime.Attributes;
 using OmniBonk.Configuration;
 using OmniBonk.Helpers;
 using OmniBonk.Services;
 using Microsoft.Extensions.DependencyInjection;
+using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
@@ -30,6 +33,35 @@ namespace OmniBonk.Scripts
         public float currentZ;
         public float defaultZ;
         public bool cameraIsChildOfRig;
+        public Transform? cameraParent;
+    }
+
+    internal static class CameraSwitcherCoroutines
+    {
+        public static System.Collections.IEnumerator VerifyReviveCameraAfterDelay(
+            ISynchronizationService? synchronizationService,
+            Func<bool> isSpectating,
+            Action onFinished)
+        {
+            yield return new WaitForSecondsRealtime(1f);
+            onFinished?.Invoke();
+
+            if (synchronizationService == null || !synchronizationService.HasNetplaySessionStarted())
+            {
+                yield break;
+            }
+
+            var player = GameManager.Instance?.player;
+            var playerCam = GameManager.Instance?.playerCamera;
+            if (player == null || player.IsDead() || playerCam == null || playerCam.camera == null || isSpectating())
+            {
+                yield break;
+            }
+
+            var camDistToPlayer = Vector3.Distance(playerCam.camera.transform.position, player.transform.position);
+            Plugin.Log.LogInfo(
+                $"[revive-cam] 1s check: camDistToPlayer={camDistToPlayer:F2}, cameraState={playerCam.cameraState}, enabled={playerCam.enabled}.");
+        }
     }
 
     public class CameraSwitcher : MonoBehaviour
@@ -57,6 +89,13 @@ namespace OmniBonk.Scripts
 
         private Vector3 lastPlayerRotation = Vector3.zero;
         private bool hasLastPlayerRotation = false;
+        private int lastCameraInputFrame = -1;
+        private int lastDirectMouseFrame = -1;
+        private int lastEligibleCount = -1;
+        private int lastDisplayIndex = -1;
+
+        private static Func<string, float>? unityGetAxisRaw;
+        private static bool unityGetAxisRawResolved = false;
 
         private Vector3 smoothedTargetPosition = Vector3.zero;
 
@@ -68,6 +107,8 @@ namespace OmniBonk.Scripts
         private TextMeshProUGUI spectatorHintText;
 
         public bool IsSpectating => isSpectating;
+        public static bool IsLocalSpectating => Plugin.Instance?.CameraSwitcher?.isSpectating ?? false;
+        public static bool IsLocalPlayerDeadOrSpectating() => (GameManager.Instance?.player?.IsDead() is true) || IsLocalSpectating;
         public bool IsFollowingTarget => isSpectating && Mode == SpectateMode.FollowAlly;
         public bool IsGhostFreeFly => isSpectating && Mode == SpectateMode.GhostFreeFly;
 
@@ -97,10 +138,11 @@ namespace OmniBonk.Scripts
             deathRect.anchorMax = new Vector2(0.5f, 1f);
             deathRect.pivot = new Vector2(0.5f, 1f);
             deathRect.anchoredPosition = new Vector2(0, -50);
-            deathRect.sizeDelta = new Vector2(800, 100);
+            deathRect.sizeDelta = new Vector2(900, 100);
 
             deathMessageText = deathMessageUI.AddComponent<TextMeshProUGUI>();
-            deathMessageText.text = "You are dead!";
+            UiFontHelper.ApplyGameFont(deathMessageText);
+            deathMessageText.text = "Вы погибли!";
             deathMessageText.fontSize = 72;
             deathMessageText.fontStyle = FontStyles.Bold;
             deathMessageText.color = Color.red;
@@ -115,7 +157,7 @@ namespace OmniBonk.Scripts
             spectatorRect.anchorMax = new Vector2(0.5f, 0f);
             spectatorRect.pivot = new Vector2(0.5f, 0f);
             spectatorRect.anchoredPosition = Vector2.zero;
-            spectatorRect.sizeDelta = new Vector2(800, 120);
+            spectatorRect.sizeDelta = new Vector2(1150, 120);
 
             GameObject nameTextObj = new GameObject("PlayerName");
             nameTextObj.transform.SetParent(spectatorInfoUI.transform, false);
@@ -128,6 +170,7 @@ namespace OmniBonk.Scripts
             nameRect.sizeDelta = new Vector2(0, 50);
 
             spectatorNameText = nameTextObj.AddComponent<TextMeshProUGUI>();
+            UiFontHelper.ApplyGameFont(spectatorNameText);
             spectatorNameText.fontSize = 36;
             spectatorNameText.fontStyle = FontStyles.Bold;
             spectatorNameText.color = Color.white;
@@ -144,8 +187,9 @@ namespace OmniBonk.Scripts
             hintRect.sizeDelta = new Vector2(0, 30);
 
             spectatorHintText = hintTextObj.AddComponent<TextMeshProUGUI>();
-            spectatorHintText.text = "WASD: Free-Fly | LMB/RMB: Switch Ally | MMB/G: Ping";
-            spectatorHintText.fontSize = 22;
+            UiFontHelper.ApplyGameFont(spectatorHintText);
+            spectatorHintText.text = "WASD: свободный полёт | ЛКМ/ПКМ: сменить союзника | СКМ/G: пинг";
+            spectatorHintText.fontSize = 20;
             spectatorHintText.color = new Color(1f, 1f, 1f, 0.75f);
             spectatorHintText.alignment = TextAlignmentOptions.Center;
 
@@ -191,15 +235,29 @@ namespace OmniBonk.Scripts
 
                 if (Mode == SpectateMode.GhostFreeFly)
                 {
-                    spectatorNameText.text = "Ghost Free-Fly";
-                    spectatorHintText.text = "WASD: Fly | Space/Ctrl: Up/Down | Shift: Boost | LMB/RMB: Ally | MMB/G: Ping";
+                    lastEligibleCount = GetEligibleSpectateTargets().Count;
+                    lastDisplayIndex = -1;
+                    spectatorNameText.text = "Свободный полёт";
+                    spectatorHintText.text = "WASD: полёт | Пробел/Ctrl: вверх/вниз | Shift: ускорение | ЛКМ/ПКМ: союзник | СКМ/G: пинг";
                 }
                 else
                 {
-                    int totalPlayers = GetEligibleSpectateTargets().Count;
+                    var eligible = GetEligibleSpectateTargets();
+                    int totalPlayers = eligible.Count;
+                    if (targetConnectionId != 0)
+                    {
+                        int liveIndex = FindTargetIndex(eligible, targetConnectionId);
+                        if (liveIndex >= 0)
+                        {
+                            targetIndex = liveIndex;
+                        }
+                    }
+
                     var displayIndex = totalPlayers > 0 ? Mathf.Clamp(targetIndex + 1, 1, totalPlayers) : 0;
-                    spectatorNameText.text = $"Spectating: {targetPlayerName} ({displayIndex}/{totalPlayers})";
-                    spectatorHintText.text = "LMB/RMB: Switch Ally | WASD: Detach to Free-Fly | MMB/G: Ping";
+                    lastEligibleCount = totalPlayers;
+                    lastDisplayIndex = displayIndex;
+                    spectatorNameText.text = $"Наблюдение: {targetPlayerName} ({displayIndex}/{totalPlayers})";
+                    spectatorHintText.text = "ЛКМ/ПКМ: сменить союзника | WASD: свободный полёт | СКМ/G: пинг";
                 }
             }
             else
@@ -269,9 +327,108 @@ namespace OmniBonk.Scripts
             pitch = Mathf.Clamp(pitch, -80f, 80f);
         }
 
+        private static float GetMouseAxisRaw(string axisName, string rewiredFallback)
+        {
+            if (!unityGetAxisRawResolved)
+            {
+                unityGetAxisRawResolved = true;
+                try
+                {
+                    foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+                    {
+                        var inputType = asm.GetType("UnityEngine.Input", throwOnError: false);
+                        if (inputType == null)
+                        {
+                            continue;
+                        }
+
+                        var method = inputType.GetMethod(
+                            "GetAxisRaw",
+                            BindingFlags.Public | BindingFlags.Static,
+                            null,
+                            new[] { typeof(string) },
+                            null);
+                        if (method != null && method.ReturnType == typeof(float))
+                        {
+                            unityGetAxisRaw = (Func<string, float>)Delegate.CreateDelegate(typeof(Func<string, float>), method);
+                            break;
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Plugin.Log.LogWarning($"[spectator-cam] Failed to bind UnityEngine.Input.GetAxisRaw: {ex.Message}");
+                }
+            }
+
+            if (unityGetAxisRaw != null)
+            {
+                try
+                {
+                    return unityGetAxisRaw(axisName);
+                }
+                catch
+                {
+                    unityGetAxisRaw = null;
+                }
+            }
+
+            try
+            {
+                return string.IsNullOrEmpty(rewiredFallback) ? 0f : MyInputManager.GetAxis(rewiredFallback);
+            }
+            catch
+            {
+                return 0f;
+            }
+        }
+
+        [HideFromIl2Cpp]
+        private void ApplyDirectMouseLook()
+        {
+            if (Cursor.lockState != CursorLockMode.Locked)
+            {
+                return;
+            }
+
+            float baseSens = 2f;
+            float invertX = 1f;
+            float invertY = 1f;
+            try
+            {
+                var ctrl = SaveManager.Instance?.config?.cfControlSettings;
+                if (ctrl != null)
+                {
+                    if (ctrl.sensitivity > 0.01f)
+                    {
+                        baseSens = ctrl.sensitivity > 10f ? ctrl.sensitivity * 0.05f : ctrl.sensitivity * 2f;
+                    }
+
+                    if (ctrl.inverted_horizontal_axis != 0) invertX = -1f;
+                    if (ctrl.inverted_vertical_axis != 0) invertY = -1f;
+                }
+            }
+            catch
+            {
+                // Keep default spectator sensitivity if settings cannot be read.
+            }
+
+            float mouseX = GetMouseAxisRaw("Mouse X", MyInputManager.LookHorizontal);
+            float mouseY = GetMouseAxisRaw("Mouse Y", MyInputManager.LookVertical);
+            if (Mathf.Abs(mouseX) > 0.0001f || Mathf.Abs(mouseY) > 0.0001f)
+            {
+                AddRotation(mouseX * baseSens * invertX, -mouseY * baseSens * invertY);
+            }
+
+            lastDirectMouseFrame = Time.frameCount;
+        }
+
         public void UpdateFromPlayerRotation(Vector3 playerRotation)
         {
-            if (!hasLastPlayerRotation)
+            int frame = Time.frameCount;
+            lastCameraInputFrame = frame;
+
+            if (!hasLastPlayerRotation || lastDirectMouseFrame == frame)
             {
                 lastPlayerRotation = playerRotation;
                 hasLastPlayerRotation = true;
@@ -291,6 +448,21 @@ namespace OmniBonk.Scripts
             lastPlayerRotation = playerRotation;
         }
 
+        [HideFromIl2Cpp]
+        private static int FindTargetIndex(List<NetPlayer.NetPlayer> eligible, uint connectionId)
+        {
+            for (int i = 0; i < eligible.Count; i++)
+            {
+                if (eligible[i].ConnectionId == connectionId)
+                {
+                    return i;
+                }
+            }
+
+            return -1;
+        }
+
+        [HideFromIl2Cpp]
         private List<NetPlayer.NetPlayer> GetEligibleSpectateTargets()
         {
             var result = new List<NetPlayer.NetPlayer>();
@@ -346,6 +518,77 @@ namespace OmniBonk.Scripts
             SwitchToTarget(eligible[targetIndex].ConnectionId);
         }
 
+        public static void EnterSpectatorOnDeath(Vector3 deathOrigin)
+        {
+            var switcher = Plugin.Instance?.CameraSwitcher;
+            if (switcher == null || switcher.isSpectating)
+            {
+                return;
+            }
+
+            var eligible = switcher.GetEligibleSpectateTargets();
+            if (eligible.Count > 0)
+            {
+                switcher.SwitchToNextAlivePlayer();
+                if (switcher.isSpectating)
+                {
+                    return;
+                }
+            }
+
+            switcher.SwitchToGhostMode(deathOrigin);
+        }
+
+        [HideFromIl2Cpp]
+        public void SwitchToNextAlivePlayer()
+        {
+            NextPlayer();
+        }
+
+        [HideFromIl2Cpp]
+        private static void PrepareCameraForSpectator(PlayerCamera? playerCam)
+        {
+            if (playerCam == null)
+            {
+                return;
+            }
+
+            if (playerCam.enabled)
+            {
+                playerCam.enabled = false;
+            }
+
+            try
+            {
+                playerCam.HideDeathCamera();
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogWarning($"[spectator-cam] HideDeathCamera threw: {ex.Message}");
+            }
+
+            try
+            {
+                if (playerCam.deathCamera != null)
+                {
+                    playerCam.deathCamera.enabled = false;
+                }
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogWarning($"[spectator-cam] Disabling deathCamera threw: {ex.Message}");
+            }
+
+            if (playerCam.camera != null)
+            {
+                var camTransform = playerCam.camera.transform;
+                if (camTransform.parent != null)
+                {
+                    camTransform.SetParent(null, worldPositionStays: true);
+                }
+            }
+        }
+
         public void SwitchToGhostMode(Vector3 deathOrigin)
         {
             var wasSpectating = isSpectating;
@@ -353,10 +596,7 @@ namespace OmniBonk.Scripts
             SaveOriginalCamera();
 
             var playerCam = GameManager.Instance?.playerCamera;
-            if (playerCam != null && playerCam.enabled)
-            {
-                playerCam.enabled = false;
-            }
+            PrepareCameraForSpectator(playerCam);
 
             isSpectating = true;
             Mode = SpectateMode.GhostFreeFly;
@@ -366,6 +606,8 @@ namespace OmniBonk.Scripts
             targetIndex = -1;
             smoothedTargetPosition = Vector3.zero;
             hasLastPlayerRotation = false;
+            lastCameraInputFrame = -1;
+            lastDirectMouseFrame = -1;
 
             ghostDeathOriginY = deathOrigin.y;
             ghostPosition = deathOrigin + Vector3.up * 3.5f;
@@ -406,10 +648,7 @@ namespace OmniBonk.Scripts
             SaveOriginalCamera();
 
             var playerCam = GameManager.Instance?.playerCamera;
-            if (playerCam != null && playerCam.enabled)
-            {
-                playerCam.enabled = false;
-            }
+            PrepareCameraForSpectator(playerCam);
 
             targetIndex = eligible.IndexOf(target);
             targetConnectionId = target.ConnectionId;
@@ -426,9 +665,9 @@ namespace OmniBonk.Scripts
 
             if (!wasSpectating)
             {
-                if (GameManager.Instance?.playerCamera?.camera != null)
+                if (playerCam?.camera != null)
                 {
-                    var cameraEuler = GameManager.Instance.playerCamera.camera.transform.eulerAngles;
+                    var cameraEuler = playerCam.camera.transform.eulerAngles;
                     yaw = cameraEuler.y;
                     pitch = cameraEuler.x;
                     if (pitch > 180f) pitch -= 360f;
@@ -442,6 +681,8 @@ namespace OmniBonk.Scripts
             }
 
             hasLastPlayerRotation = false;
+            lastCameraInputFrame = -1;
+            lastDirectMouseFrame = -1;
             currentZ = cameraDistance;
             smoothedTargetPosition = Vector3.zero;
 
@@ -506,33 +747,15 @@ namespace OmniBonk.Scripts
                     {
                         CoroutineRunner.Instance.Stop(verifyReviveCameraCoroutine);
                     }
-                    verifyReviveCameraCoroutine = CoroutineRunner.Instance.Run(VerifyReviveCameraAfterDelay());
+                    verifyReviveCameraCoroutine = CoroutineRunner.Instance.Run(
+                        CameraSwitcherCoroutines.VerifyReviveCameraAfterDelay(
+                            synchronizationService,
+                            () => isSpectating,
+                            () => verifyReviveCameraCoroutine = null));
                 }
             }
 
             Reset();
-        }
-
-        private System.Collections.IEnumerator VerifyReviveCameraAfterDelay()
-        {
-            yield return new WaitForSecondsRealtime(1f);
-            verifyReviveCameraCoroutine = null;
-
-            if (synchronizationService == null || !synchronizationService.HasNetplaySessionStarted())
-            {
-                yield break;
-            }
-
-            var player = GameManager.Instance?.player;
-            var playerCam = GameManager.Instance?.playerCamera;
-            if (player == null || player.IsDead() || playerCam == null || playerCam.camera == null || isSpectating)
-            {
-                yield break;
-            }
-
-            var camDistToPlayer = Vector3.Distance(playerCam.camera.transform.position, player.transform.position);
-            Plugin.Log.LogInfo(
-                $"[revive-cam] 1s check: camDistToPlayer={camDistToPlayer:F2}, cameraState={playerCam.cameraState}, enabled={playerCam.enabled}.");
         }
 
         public Transform GetCurrentTarget()
@@ -551,6 +774,10 @@ namespace OmniBonk.Scripts
             ghostPosition = Vector3.zero;
             lastPlayerRotation = Vector3.zero;
             hasLastPlayerRotation = false;
+            lastCameraInputFrame = -1;
+            lastDirectMouseFrame = -1;
+            lastEligibleCount = -1;
+            lastDisplayIndex = -1;
             smoothedTargetPosition = Vector3.zero;
             currentZ = cameraDistance;
             wasLeftClickPressed = false;
@@ -669,6 +896,8 @@ namespace OmniBonk.Scripts
             if (IsSpectatorInputBlocked(allowWhenDead: true))
             {
                 hasLastPlayerRotation = false;
+                lastCameraInputFrame = -1;
+                lastDirectMouseFrame = -1;
                 wasLeftClickPressed = false;
                 wasRightClickPressed = false;
                 if (crosshairUI != null && crosshairUI.activeSelf)
@@ -676,6 +905,11 @@ namespace OmniBonk.Scripts
                     crosshairUI.SetActive(false);
                 }
                 return;
+            }
+
+            if (lastCameraInputFrame != Time.frameCount)
+            {
+                ApplyDirectMouseLook();
             }
 
             if (crosshairUI != null && !crosshairUI.activeSelf)
@@ -691,6 +925,18 @@ namespace OmniBonk.Scripts
                 {
                     RecoverFromDestroyedTarget();
                     return;
+                }
+
+                var eligible = GetEligibleSpectateTargets();
+                int liveIndex = FindTargetIndex(eligible, targetConnectionId);
+                if (liveIndex >= 0)
+                {
+                    targetIndex = liveIndex;
+                }
+
+                if (eligible.Count != lastEligibleCount || (liveIndex >= 0 && liveIndex + 1 != lastDisplayIndex))
+                {
+                    UpdateUI();
                 }
 
                 // WASD detaches smoothly back into Ghost Free-Fly at the current camera position.
@@ -835,6 +1081,7 @@ namespace OmniBonk.Scripts
                 currentZ = cam.currentZ,
                 defaultZ = cam.defaultZ,
                 cameraIsChildOfRig = camTransform != rigTransform,
+                cameraParent = camTransform.parent,
             };
         }
 
@@ -875,15 +1122,21 @@ namespace OmniBonk.Scripts
                 }
             }
 
-            if (state.cameraIsChildOfRig && cam.camera.transform != cam.transform)
+            var camTransform = cam.camera.transform;
+            if (state.cameraParent != null && camTransform != state.cameraParent && camTransform.parent != state.cameraParent)
             {
-                cam.camera.transform.localPosition = state.cameraLocalPosition;
-                cam.camera.transform.localRotation = state.cameraLocalRotation;
+                camTransform.SetParent(state.cameraParent, worldPositionStays: false);
+            }
+
+            if (state.cameraIsChildOfRig && camTransform != cam.transform)
+            {
+                camTransform.localPosition = state.cameraLocalPosition;
+                camTransform.localRotation = state.cameraLocalRotation;
             }
             else if (GameManager.Instance?.player == null)
             {
-                cam.camera.transform.position = state.cameraWorldPosition;
-                cam.camera.transform.rotation = state.cameraWorldRotation;
+                camTransform.position = state.cameraWorldPosition;
+                camTransform.rotation = state.cameraWorldRotation;
             }
 
             var player = GameManager.Instance?.player;

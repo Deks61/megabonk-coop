@@ -117,6 +117,7 @@ namespace OmniBonk.Scripts.Modal
             rectTransform.sizeDelta = StatusTextSize;
 
             statusText = textObj.AddComponent<TextMeshProUGUI>();
+            UiFontHelper.ApplyGameFont(statusText);
             statusText.text = "";
             statusText.alignment = TextAlignmentOptions.Center;
             statusText.fontSize = StatusTextFontSize;

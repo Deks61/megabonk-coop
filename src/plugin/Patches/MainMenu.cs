@@ -169,7 +169,7 @@ namespace OmniBonk.Patches
             var isHost = synchronizationService.IsServerMode() ?? false;
             if (!isHost)
             {
-                Plugin.Instance.ShowModal("Waiting for the host...");
+                Plugin.Instance.ShowModal("Ожидание хоста...");
                 return false;
             }
 

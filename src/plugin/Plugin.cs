@@ -1,3 +1,4 @@
+using Assets.Scripts.Actors;
 using Assets.Scripts.Managers;
 using Assets.Scripts.Game.MapGeneration.MapEvents;
 using Assets.Scripts.Inventory__Items__Pickups;
@@ -10,6 +11,7 @@ using BepInEx.Logging;
 using BepInEx.Unity.IL2CPP;
 using Il2CppInterop.Runtime;
 using Il2CppInterop.Runtime.Injection;
+using Inventory__Items__Pickups.Xp_and_Levels;
 using OmniBonk.Common;
 using OmniBonk.Common.Models;
 using OmniBonk.Configuration;
@@ -133,10 +135,17 @@ namespace OmniBonk
         private Il2CppSystem.Action originalDiedAction = null;
         private Il2CppSystem.Action<WeaponBase> originalWeaponAddedAction = null;
         private Il2CppSystem.Action<EStat> originalStatUpdateAction = null;
+        private Il2CppSystem.Action<EStat> originalStatInventoryChangedAction = null;
+        private Il2CppSystem.Action<EStat> originalItemStatsChangedAction = null;
+        private Il2CppSystem.Action<int> originalXpLevelUpAction = null;
+        private Il2CppSystem.Action<PlayerHealth> originalHealthMaxValuesChangedAction = null;
+        private Il2CppSystem.Action<PlayerHealth, float, bool> originalHealthHealAction = null;
+        private Il2CppSystem.Action<PlayerHealth, DamageContainer, bool> originalHealthTakeDamageAction = null;
+        private Il2CppSystem.Action<PlayerHealth> originalHealthOverhealUpdateAction = null;
 
-        // Separate flags: a saved original can legitimately be null.
+        // Separate flag / depth counter: saved originals can legitimately be null, and scopes may nest.
         private bool hasPreventedDeath = false;
-        private bool hasSavedInventoryActions = false;
+        private int inventoryActionSuppressionDepth = 0;
 
         private static int distanceTargetFrame = -1;
         private static Vector3 distanceTarget;
@@ -438,7 +447,7 @@ namespace OmniBonk
 
             var playerTransform = GameManager.Instance?.player?.transform;
             var deathOrigin = playerTransform != null ? playerTransform.position : Vector3.zero;
-            CameraSwitcher.SwitchToGhostMode(deathOrigin);
+            Scripts.CameraSwitcher.EnterSpectatorOnDeath(deathOrigin);
         }
 
         public void RestoreDeath(bool invokeDeathEvent)
@@ -635,35 +644,68 @@ namespace OmniBonk
             return modal != null;
         }
 
-        /// <summary>Always pair with <see cref="RestorePlayerInventoryActions"/> in a <c>finally</c>, or singleplayer breaks too.</summary>
+        /// <summary>Re-entrant; always pair with <see cref="RestorePlayerInventoryActions"/> in a <c>finally</c>, or singleplayer breaks too.</summary>
         public void SavePlayerInventoryActions()
         {
-            if (hasSavedInventoryActions)
+            if (inventoryActionSuppressionDepth == 0)
             {
-                Log.LogWarning("Player inventory actions already saved; not overwriting them with the silenced values.");
-                return;
+                originalWeaponAddedAction = WeaponInventory.A_WeaponAdded;
+                originalStatUpdateAction = PlayerStatsNew.A_StatUpdate;
+                originalStatInventoryChangedAction = StatInventory.A_StatsChanged;
+                originalItemStatsChangedAction = ItemInventory.A_StatsChanged;
+                originalXpLevelUpAction = PlayerXp.A_LevelUp;
+                originalHealthMaxValuesChangedAction = PlayerHealth.A_MaxValuesChanged;
+                originalHealthHealAction = PlayerHealth.A_Heal;
+                originalHealthTakeDamageAction = PlayerHealth.A_TakeDamage;
+                originalHealthOverhealUpdateAction = PlayerHealth.A_OverhealUpdate;
+
+                WeaponInventory.A_WeaponAdded = null;
+                PlayerStatsNew.A_StatUpdate = null;
+                StatInventory.A_StatsChanged = null;
+                ItemInventory.A_StatsChanged = null;
+                PlayerXp.A_LevelUp = null;
+                PlayerHealth.A_MaxValuesChanged = null;
+                PlayerHealth.A_Heal = null;
+                PlayerHealth.A_TakeDamage = null;
+                PlayerHealth.A_OverhealUpdate = null;
             }
 
-            originalWeaponAddedAction = WeaponInventory.A_WeaponAdded;
-            originalStatUpdateAction = PlayerStatsNew.A_StatUpdate;
-            hasSavedInventoryActions = true;
-            WeaponInventory.A_WeaponAdded = null;
-            PlayerStatsNew.A_StatUpdate = null;
+            inventoryActionSuppressionDepth++;
         }
 
         public void RestorePlayerInventoryActions()
         {
-            if (!hasSavedInventoryActions)
+            if (inventoryActionSuppressionDepth <= 0)
             {
                 Log.LogWarning("Player inventory actions not saved");
                 return;
             }
 
+            inventoryActionSuppressionDepth--;
+            if (inventoryActionSuppressionDepth > 0)
+            {
+                return;
+            }
+
             WeaponInventory.A_WeaponAdded = originalWeaponAddedAction;
             PlayerStatsNew.A_StatUpdate = originalStatUpdateAction;
+            StatInventory.A_StatsChanged = originalStatInventoryChangedAction;
+            ItemInventory.A_StatsChanged = originalItemStatsChangedAction;
+            PlayerXp.A_LevelUp = originalXpLevelUpAction;
+            PlayerHealth.A_MaxValuesChanged = originalHealthMaxValuesChangedAction;
+            PlayerHealth.A_Heal = originalHealthHealAction;
+            PlayerHealth.A_TakeDamage = originalHealthTakeDamageAction;
+            PlayerHealth.A_OverhealUpdate = originalHealthOverhealUpdateAction;
+
             originalWeaponAddedAction = null;
             originalStatUpdateAction = null;
-            hasSavedInventoryActions = false;
+            originalStatInventoryChangedAction = null;
+            originalItemStatsChangedAction = null;
+            originalXpLevelUpAction = null;
+            originalHealthMaxValuesChangedAction = null;
+            originalHealthHealAction = null;
+            originalHealthTakeDamageAction = null;
+            originalHealthOverhealUpdateAction = null;
         }
 
         /// <summary>Null off the Desert or before they exist (storm messages can arrive late).</summary>

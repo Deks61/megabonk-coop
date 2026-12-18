@@ -10,8 +10,9 @@ namespace OmniBonk.Patches
     internal static class ChestOpeningPatches
     {
         private static readonly Services.ISynchronizationService synchronizationService = Plugin.Services.GetService<Services.ISynchronizationService>();
+        private static readonly Services.ILobbySettingsService lobbySettingsService = Plugin.Services.GetService<Services.ILobbySettingsService>();
 
-        /// <summary>Skip the opening animation unless shared experience is on.</summary>
+        /// <summary>Skip the opening animation only when SkipChestAnimation / local setting enables it.</summary>
         [HarmonyPostfix]
         [HarmonyPatch(nameof(ChestOpening.OpenChest))]
         public static void OpenChest_Postfix(ChestOpening __instance)
@@ -21,7 +22,7 @@ namespace OmniBonk.Patches
                 return;
             }
 
-            if (synchronizationService.IsSharedExperienceEnabled())
+            if (!(lobbySettingsService?.SkipsChestAnimation() ?? false))
             {
                 return;
             }
@@ -35,6 +36,7 @@ namespace OmniBonk.Patches
     internal static class ChestWindowUiPatches
     {
         private static readonly Services.ISynchronizationService synchronizationService = Plugin.Services.GetService<Services.ISynchronizationService>();
+        private static readonly Services.ILobbySettingsService lobbySettingsService = Plugin.Services.GetService<Services.ILobbySettingsService>();
         private static MyButton openButton;
 
         // SE-12 diagnostic; null = not sampled yet.
@@ -86,7 +88,7 @@ namespace OmniBonk.Patches
                 "chests only offering banish after the first one.");
         }
 
-        /// <summary>Enters stealth and auto-opens (hiding open button, restored in OnClose_Postfix) unless shared experience.</summary>
+        /// <summary>Enters stealth and auto-opens (hiding open button, restored in OnClose_Postfix) when SkipChestAnimation / local setting enables it.</summary>
         [HarmonyPostfix]
         [HarmonyPatch(nameof(ChestWindowUi.Open))]
         public static void Open_Postfix(ChestWindowUi __instance)
@@ -100,7 +102,7 @@ namespace OmniBonk.Patches
 
             MyTime.Unpause();
 
-            if (synchronizationService.IsSharedExperienceEnabled())
+            if (!(lobbySettingsService?.SkipsChestAnimation() ?? false))
             {
                 return;
             }

@@ -71,7 +71,7 @@ namespace OmniBonk.Patches
 
             if (!udpClientService.AreAllPeersReady())
             {
-                Plugin.Instance.ShowModal("Waiting for all players to be ready...");
+                Plugin.Instance.ShowModal("Ожидание готовности всех игроков...");
                 return false;
             }
 
@@ -101,7 +101,7 @@ namespace OmniBonk.Patches
                 yield break;
             }
 
-            Plugin.Instance.ShowModal("Locking lobby...");
+            Plugin.Instance.ShowModal("Блокировка лобби...");
 
             var task = websocketClientService.SendGameStarting();
 
@@ -122,7 +122,7 @@ namespace OmniBonk.Patches
             {
                 Plugin.Log.LogError("Failed to get server response for game starting");
                 Plugin.Instance.HideModal();
-                Plugin.Instance.ShowModal("Failed to lock lobby. Please try again.");
+                Plugin.Instance.ShowModal("Не удалось заблокировать лобби. Попробуйте снова.");
             }
         }
 

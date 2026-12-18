@@ -132,6 +132,7 @@ namespace OmniBonk.Scripts.NetPlayer
 
             // P1-11: the pop must be in finally, or position reads stay redirected.
             playerManagerService.AddGetNetplayerPositionRequest(connectionId);
+            Plugin.Instance.SavePlayerInventoryActions();
             try
             {
                 inventory.PhysicsTick();
@@ -142,6 +143,7 @@ namespace OmniBonk.Scripts.NetPlayer
             }
             finally
             {
+                Plugin.Instance.RestorePlayerInventoryActions();
                 playerManagerService.UnqueueNetplayerPositionRequest();
             }
         }
@@ -635,13 +637,14 @@ namespace OmniBonk.Scripts.NetPlayer
             }
         }
 
-        // FIX P1-9: restore the game static and the position-request queue in finally, or both leak.
+        // FIX P1-9: restore the game statics and the position-request queue in finally, or both leak.
         public void AddItem(EItem item)
         {
             var original = ItemInventory.A_ItemAdded;
             ItemInventory.A_ItemAdded = null;
 
             playerManagerService.AddGetNetplayerPositionRequest(connectionId);
+            Plugin.Instance.SavePlayerInventoryActions();
             try
             {
                 inventory.itemInventory.AddItem(item);
@@ -649,6 +652,7 @@ namespace OmniBonk.Scripts.NetPlayer
             }
             finally
             {
+                Plugin.Instance.RestorePlayerInventoryActions();
                 playerManagerService.UnqueueNetplayerPositionRequest();
                 ItemInventory.A_ItemAdded = original;
             }
@@ -660,6 +664,7 @@ namespace OmniBonk.Scripts.NetPlayer
             ItemInventory.A_ItemRemoved = null;
 
             playerManagerService.AddGetNetplayerPositionRequest(connectionId);
+            Plugin.Instance.SavePlayerInventoryActions();
             try
             {
                 inventory.itemInventory.RemoveItem(item, false);
@@ -667,6 +672,7 @@ namespace OmniBonk.Scripts.NetPlayer
             }
             finally
             {
+                Plugin.Instance.RestorePlayerInventoryActions();
                 playerManagerService.UnqueueNetplayerPositionRequest();
                 ItemInventory.A_ItemRemoved = original;
             }

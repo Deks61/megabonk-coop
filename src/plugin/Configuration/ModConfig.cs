@@ -425,8 +425,8 @@ namespace OmniBonk.Configuration
             EnabledSharedExperience = config.Bind(
                 "Gameplay",
                 "EnabledSharedExperience",
-                false,
-                "Shared Experience: same XP and rewards for everyone without pausing other players (each player is protected while picking). Off for separate XP and rewards. Only the host's setting counts: it applies to everyone in the session."
+                true,
+                "Shared Experience (XP only): shares XP for everyone without pausing other players (each player is protected while picking). Gold, chests, Shady Guy, Microwave, Moai and Balance shrines are always per-player. Off for separate XP. Only the host's setting counts: it applies to everyone in the session."
             );
             NoProjectileCap = config.Bind(
                 "Lobby",
@@ -448,8 +448,7 @@ namespace OmniBonk.Configuration
                 "SkipChestAnimation",
                 false,
                 "Every chest opens straight into your items, with no chest window, for every player, whatever their own " +
-                "Skip Chest Animation game setting says. With Shared XP on, this lobby setting decides for everyone (so nobody waits " +
-                "on a window only they can see); with Shared XP off, a player's own game setting still works too. " +
+                "Skip Chest Animation game setting says. When off, each player's own game setting still works. " +
                 "Only the host's setting counts: it applies to everyone in the session."
             );
             ShrineDuoBoost = config.Bind(

@@ -103,6 +103,7 @@ namespace OmniBonk.Scripts.NetPlayer
             nameTextRect.sizeDelta = new Vector2(iconSize, nameTextHeight);
 
             playerNameText = nameTextObj.AddComponent<TextMeshProUGUI>();
+            UiFontHelper.ApplyGameFont(playerNameText);
             playerNameText.text = player.Name;
             playerNameText.alignment = TextAlignmentOptions.Left;
             playerNameText.fontSize = nameTextHeight * 0.8f;
@@ -140,7 +141,8 @@ namespace OmniBonk.Scripts.NetPlayer
             var latencyRect = latencyTextObj.AddComponent<RectTransform>();
 
             latencyText = latencyTextObj.AddComponent<TextMeshProUGUI>();
-            latencyText.text = "0ms";
+            UiFontHelper.ApplyGameFont(latencyText);
+            latencyText.text = "0мс";
             latencyText.fontSize = latencyTextHeight * 0.8f;
             latencyText.alignment = TextAlignmentOptions.Left;
             latencyText.enableAutoSizing = false;
@@ -385,7 +387,7 @@ namespace OmniBonk.Scripts.NetPlayer
             if (Player != null && playerStasisService != null && playerStasisService.IsInStasis(Player.ConnectionId))
             {
                 latencyText.gameObject.SetActive(true);
-                latencyText.text = "STASIS (Reconnecting...)";
+                latencyText.text = "СТАЗИС (Переподключение...)";
                 latencyText.color = new Color(1f, 0.78f, 0.2f, 1f);
                 return;
             }
@@ -401,7 +403,7 @@ namespace OmniBonk.Scripts.NetPlayer
             }
 
             latencyText.gameObject.SetActive(true);
-            latencyText.text = $"{latency}ms";
+            latencyText.text = $"{latency}мс";
 
             if (latency < 50)
             {

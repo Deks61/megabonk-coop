@@ -38,6 +38,11 @@ namespace OmniBonk.Patches
                 return true;
             }
 
+            if (Scripts.CameraSwitcher.IsLocalPlayerDeadOrSpectating())
+            {
+                return false;
+            }
+
             var lampNetplayId = DynamicData.For(__instance.gameObject).Get<uint?>("netplayId");
 
             if (lampNetplayId.HasValue)

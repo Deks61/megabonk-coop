@@ -2832,6 +2832,11 @@ namespace OmniBonk.Services
 
         public void OnChestOpened(OpenChest instance)
         {
+            if ((GameManager.Instance?.player?.IsDead() is true) || Scripts.CameraSwitcher.IsLocalSpectating)
+            {
+                return;
+            }
+
             var chestSpawned = chestManagerService.GetChestByReference(instance);
 
             if (chestSpawned.Value == null)
@@ -2873,23 +2878,7 @@ namespace OmniBonk.Services
                 teamRunStatsTrackerService.RecordChestOpened(opened.OwnerId, opened.ChestId);
             }
 
-            if (IsSharedExperienceEnabled())
-            {
-                // OB-65: a skipped chest opens no window on the opener, so a window here would stall the barrier.
-                if (lobbySettingsService.SkipsChestAnimation())
-                {
-                    if (!GameManager.Instance.player.IsDead())
-                    {
-                        ChestUtility.OpenChestNoAnimation(
-                            ChestUtility.EncounterToChestType(Assets.Scripts.UI.InGame.Rewards.EEncounter.ChestNormal));
-                    }
-                }
-                else
-                {
-                    UiManager.Instance.encounterWindows.AddEncounter(Assets.Scripts.UI.InGame.Rewards.EEncounter.ChestNormal);
-                }
-            }
-
+            // Chests are always per-player; peers only destroy the picked-up dropped chest.
             GameObject.DestroyImmediate(chestObject);
             chestManagerService.RemoveChest(opened.ChestId);
         }
@@ -3029,9 +3018,11 @@ namespace OmniBonk.Services
                 }
                 using (Plugin.SuppressOutbound())
                 {
-                    // P1-9 shape: restore the nulled game static in finally, or tome upgrades die for the process.
+                    // P1-9 shape: restore the nulled game statics in finally, or tome upgrades die for the process.
                     var callbacks = TomeInventory.A_TomeUpgrade;
                     TomeInventory.A_TomeUpgrade = null;
+                    playerManagerService.AddGetNetplayerPositionRequest(added.OwnerId);
+                    Plugin.Instance.SavePlayerInventoryActions();
                     try
                     {
                         player.Inventory.tomeInventory.AddTome(tomeData, upgradeModifiers, (ERarity)added.Rarity);
@@ -3039,6 +3030,8 @@ namespace OmniBonk.Services
                     }
                     finally
                     {
+                        Plugin.Instance.RestorePlayerInventoryActions();
+                        playerManagerService.UnqueueNetplayerPositionRequest();
                         TomeInventory.A_TomeUpgrade = callbacks;
                     }
                 }
@@ -3047,36 +3040,8 @@ namespace OmniBonk.Services
 
         public void OnShadyGuyDone(InteractableShadyGuy shadyGuy)
         {
-            // No barrier without Shared XP; a solo buy at one bought elsewhere tells nobody anything new.
-            if (!IsSharedExperienceEnabled() || IsShadyGuyBoughtElsewhere(shadyGuy))
-            {
-                return;
-            }
-
-            var netplayId = spawnedObjectManagerService.GetByReferenceInChildren<InteractableShadyGuy>(shadyGuy.gameObject);
-            if (!netplayId.HasValue)
-            {
-                logger.LogWarning("[shady-guy] A purchase finished a Shady Guy with no netplayId; the others keep theirs.");
-                return;
-            }
-
-            IGameNetworkMessage message = new InteractableUsed
-            {
-                NetplayId = netplayId.Value,
-                Action = InteractableAction.Destroy,
-                OwnerId = playerManagerService.GetLocalPlayer().ConnectionId,
-            };
-
-            if (IsServerMode() ?? false)
-            {
-                udpClientService.SendToAllClients(message, NetDelivery.ReliableOrdered);
-            }
-            else
-            {
-                udpClientService.SendToHost(message, NetDelivery.ReliableOrdered);
-            }
-
-            logger.LogInfo($"[shady-guy] Bought from Shady Guy {netplayId.Value}; the others can still shop there alone.");
+            // Shady Guy is strictly per-player; never broadcast Destroy/hijack peers' shops.
+            return;
         }
 
         /// <summary>OB-67: Shady Guys a teammate bought from, by instance id. Main thread only.</summary>
@@ -3098,24 +3063,17 @@ namespace OmniBonk.Services
 
         public bool TryStartSoloShop(BaseInteractable instance)
         {
-            if (instance == null || !IsSharedExperienceEnabled())
-            {
-                return false;
-            }
-
-            var shadyGuy = instance.GetComponentInChildren<InteractableShadyGuy>();
-            if (!IsShadyGuyBoughtElsewhere(shadyGuy))
-            {
-                return false;
-            }
-
-            encounterService.BeginSoloShop();
-            logger.LogInfo("[shady-guy] Solo shop at a Shady Guy a teammate bought from; nobody else waits.");
-            return true;
+            // Shady Guy is never shared via Shared XP.
+            return false;
         }
 
         public void OnInteractableUsed(BaseInteractable instance)
         {
+            if ((GameManager.Instance?.player?.IsDead() is true) || Scripts.CameraSwitcher.IsLocalSpectating)
+            {
+                return;
+            }
+
             playerStasisService.MarkCheckpointDirty();
             var netplayId = DynamicData.For(instance.gameObject).Get<uint?>("netplayId");
 
@@ -3222,7 +3180,7 @@ namespace OmniBonk.Services
             IGameNetworkMessage message = new InteractableUsed
             {
                 NetplayId = netplayId.HasValue ? netplayId.Value : 0,
-                Action = IsSharedExperienceEnabled() ? InteractableAction.Interact : GetActionByInteractable(instance),
+                Action = GetActionByInteractable(instance),
                 IsPortal = isPortal,
                 IsFinalPortal = isFinalPortal,
                 IsCryptKey = isCryptKey,
@@ -4689,6 +4647,14 @@ namespace OmniBonk.Services
 
             localPlayer.Hp = 0;
             playerManagerService.UpdatePlayer(localPlayer);
+            try
+            {
+                GameManager.Instance?.player?.playerInput?.detectInteractables?.StopHovering();
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning($"Could not clear interactable hover on death: {ex.Message}");
+            }
             GameManager.Instance.player.playerRenderer.gameObject.SetActive(false);
 
             var isHost = IsServerMode() ?? false;
@@ -4725,13 +4691,13 @@ namespace OmniBonk.Services
                 SpawnReviver(GameManager.Instance.player.transform.position, GameManager.Instance.player.playerRenderer.activeMaterials, localPlayer.ConnectionId);
             }
 
-            // Fallback: ensure spectator Ghost Free-Fly enters even if PlayerHealth.A_Died did not invoke Plugin.OnPlayerDied.
+            // Fallback: ensure spectator mode enters even if PlayerHealth.A_Died did not invoke Plugin.OnPlayerDied.
             if (Plugin.Instance?.CameraSwitcher != null && !Plugin.Instance.CameraSwitcher.IsSpectating)
             {
                 var deathOrigin = GameManager.Instance?.player != null
                     ? GameManager.Instance.player.transform.position
                     : Vector3.zero;
-                Plugin.Instance.CameraSwitcher.SwitchToGhostMode(deathOrigin);
+                Scripts.CameraSwitcher.EnterSpectatorOnDeath(deathOrigin);
             }
         }
 
@@ -5769,7 +5735,7 @@ namespace OmniBonk.Services
                 return sharedExperienceEnabled.Value;
             }
 
-            return false;
+            return ModConfig.EnabledSharedExperience?.Value ?? true;
         }
 
         public void PlayerXpAddXp(int xp, int amount, float leftOverXp)
@@ -6088,7 +6054,16 @@ namespace OmniBonk.Services
             if (IsServerMode() ?? false)
             {
                 // A client filled first. Not suppressed: the Complete postfix broadcasts to everyone.
-                shrine.Complete();
+                // Mark as applying remote completion so ChargeShrinePatches.Complete_Prefix lets it pass even if the host is dead.
+                IsApplyingHostShrineCompletion = true;
+                try
+                {
+                    shrine.Complete();
+                }
+                finally
+                {
+                    IsApplyingHostShrineCompletion = false;
+                }
                 logger.LogInfo($"OB-6: completed shrine {message.ShrineNetplayId} because a client's bar filled first.");
                 return;
             }
@@ -6111,27 +6086,7 @@ namespace OmniBonk.Services
 
         private void OnReceivedChangeGold(GoldChanged changed)
         {
-            // SE-11: ignore our own echo; the relay's exclude filter may be empty (UNVERIFIED).
-            var localPlayer = playerManagerService.GetLocalPlayer();
-            if (localPlayer != null && changed.OwnerId == localPlayer.ConnectionId)
-            {
-                return;
-            }
-
-            // Guarded: network callback during teardown or stage change.
-            var inventory = GameManager.Instance == null || GameManager.Instance.player == null
-                ? null
-                : GameManager.Instance.player.inventory;
-
-            if (inventory == null)
-            {
-                return;
-            }
-
-            using (Plugin.SuppressOutbound())
-            {
-                inventory.ChangeGold(changed.Amount);
-            }
+            // Intentionally ignored: gold is always per-player (Shared XP only shares experience).
         }
 
         private void BroadcastTeamRunSummaryIfHost(bool isVictory)
