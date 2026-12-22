@@ -52,7 +52,7 @@ namespace OmniBonk.Scripts.Button
             }
             else if (background != null)
             {
-                base.StartHover();
+                background.color = hoverColor;
             }
 
             onHoverEnterListener?.Invoke();
@@ -66,7 +66,7 @@ namespace OmniBonk.Scripts.Button
             }
             else if (background != null)
             {
-                base.StopHover();
+                background.color = defaultColor;
             }
 
             onHoverExitListener?.Invoke();
