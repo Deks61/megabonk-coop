@@ -21,8 +21,7 @@ namespace OmniBonk.Patches
                 return true;
             }
 
-            var isGameOverVisible = UiManager.Instance?.deathScreen != null
-                && UiManager.Instance.deathScreen.gameObject.activeInHierarchy;
+            var isGameOverVisible = Scripts.CameraSwitcher.IsDeathScreenVisible(UiManager.Instance?.deathScreen);
             return !isGameOverVisible && (GameManager.Instance?.player?.IsDead() is true);
         }
 

@@ -15,8 +15,10 @@ namespace OmniBonk.Patches
         private static readonly ISynchronizationService synchronizationService = Plugin.Services.GetRequiredService<ISynchronizationService>();
         private static readonly IPlayerManagerService playerManagerService = Plugin.Services.GetRequiredService<IPlayerManagerService>();
         private static readonly IChangelogService changelogService = Plugin.Services.GetRequiredService<IChangelogService>();
+        private static readonly ISaveSlotService saveSlotService = Plugin.Services.GetRequiredService<ISaveSlotService>();
 
         private static bool hasCheckedChangelog = false;
+        private static CustomButton saveSlotsButton;
 
         [HarmonyPostfix]
         [HarmonyPatch(nameof(MainMenu.Start))]
@@ -56,11 +58,14 @@ namespace OmniBonk.Patches
 
 
             var menuColumn = playBtn.transform.parent;
+            saveSlotsButton = CreateSaveSlotsButton(playBtn, menuColumn);
             AddSpacerAbove(menuColumn, go.transform, playBtn.transform);
             go.transform.SetParent(menuColumn);
 
             Plugin.Instance.PlayTogetherButton = customButton;
             Plugin.Instance.SetMainMenu(__instance);
+            saveSlotService.NotifyMainMenuStarted();
+            RefreshSaveSlotsButtonLabel();
 
             if (!hasCheckedChangelog)
             {
@@ -176,6 +181,85 @@ namespace OmniBonk.Patches
             return true;
         }
 
+        internal static void RefreshSaveSlotsButtonLabel()
+        {
+            if (saveSlotsButton == null)
+            {
+                return;
+            }
+
+            var textWrapper = saveSlotsButton.GetComponent<ButtonTextWrapper>();
+            if (textWrapper == null || textWrapper.t_text == null)
+            {
+                return;
+            }
+
+            OmniBonk.Helpers.UiFontHelper.ApplyGameFont(textWrapper.t_text);
+            textWrapper.t_text.text = GetSaveSlotsButtonLabel();
+            textWrapper.Refresh();
+        }
+
+        private static string GetSaveSlotsButtonLabel()
+        {
+            var activeSlot = saveSlotService != null ? saveSlotService.ActiveSlot : OmniBonk.Common.Saves.SaveSlotPaths.MinSlot;
+            return $"Сейвы (Слот {activeSlot})";
+        }
+
+        private static CustomButton CreateSaveSlotsButton(MyButton playBtn, UnityEngine.Transform menuColumn)
+        {
+            var saveGo = UnityEngine.Object.Instantiate(playBtn.gameObject);
+            saveGo.name = "OmniBonkSaveSlotsButton";
+
+            var style = OmniBonk.Helpers.ButtonStyle.CaptureAndRemove(saveGo);
+
+            var unityButton = saveGo.GetComponentInChildren<UnityEngine.UI.Button>();
+            if (unityButton != null)
+            {
+                unityButton.onClick.RemoveAllListeners();
+                for (var i = unityButton.onClick.GetPersistentEventCount() - 1; i >= 0; i--)
+                {
+                    unityButton.onClick.SetPersistentListenerState(i, UnityEngine.Events.UnityEventCallState.Off);
+                }
+            }
+
+            var localize = saveGo.GetComponentInChildren<UnityEngine.Localization.Components.LocalizeStringEvent>();
+            if (localize != null)
+            {
+                UnityEngine.Object.DestroyImmediate(localize);
+            }
+
+            var button = saveGo.AddComponent<CustomButton>();
+            style.ApplyTo(button);
+            button.SetOnClickAction(OnSaveSlotsButtonClicked);
+
+            var textWrapper = saveGo.GetComponent<ButtonTextWrapper>();
+            if (textWrapper != null && textWrapper.t_text != null)
+            {
+                OmniBonk.Helpers.UiFontHelper.ApplyGameFont(textWrapper.t_text);
+                textWrapper.t_text.text = GetSaveSlotsButtonLabel();
+                textWrapper.t_text.fontSize = textWrapper.t_text.fontSize * 0.72f;
+                textWrapper.t_text.enableWordWrapping = false;
+                textWrapper.paddingY = 6;
+                textWrapper.t_text.ForceMeshUpdate(false, false);
+                textWrapper.Refresh();
+            }
+
+            saveGo.transform.SetParent(menuColumn, false);
+            saveGo.transform.localScale = playBtn.transform.localScale;
+            button.SetInteractable(true);
+            return button;
+        }
+
+        private static void OnSaveSlotsButtonClicked()
+        {
+            if (!saveSlotService.CanSwitchSlots())
+            {
+                return;
+            }
+
+            SaveSlotsPanel.Show();
+        }
+
         /// <summary>Restores the button text, which otherwise disappears.</summary>
         [HarmonyPostfix]
         [HarmonyPatch(nameof(MainMenu.GoToMenu))]
@@ -186,6 +270,8 @@ namespace OmniBonk.Patches
                 var textWrapper = Plugin.Instance.PlayTogetherButton.GetComponent<ButtonTextWrapper>();
                 textWrapper.t_text.text = OmniBonk.Helpers.ModVersionLabel.Name;
             }
+
+            RefreshSaveSlotsButtonLabel();
         }
     }
 }

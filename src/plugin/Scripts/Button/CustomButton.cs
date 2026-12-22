@@ -1,4 +1,5 @@
 using System;
+using Il2CppInterop.Runtime.Attributes;
 
 namespace OmniBonk.Scripts.Button
 {
@@ -8,6 +9,10 @@ namespace OmniBonk.Scripts.Button
         private Action onClickAction;
         private Action onStartHover;
         private Action onEndHover;
+        private Action onHoverEnterListener;
+        private Action onHoverExitListener;
+        private bool overrideStartHover;
+        private bool overrideEndHover;
 
         public void SetOnClickAction(Action action)
         {
@@ -17,11 +22,21 @@ namespace OmniBonk.Scripts.Button
         public void OverrideStartHoverAction(Action action)
         {
             onStartHover = action;
+            overrideStartHover = true;
         }
 
         public void OverrideEndHoverAction(Action action)
         {
             onEndHover = action;
+            overrideEndHover = true;
+        }
+
+        /// <summary>Optional listener invoked alongside normal hover visuals without replacing them.</summary>
+        [HideFromIl2Cpp]
+        public void SetHoverListeners(Action onEnter, Action onExit)
+        {
+            onHoverEnterListener = onEnter;
+            onHoverExitListener = onExit;
         }
 
         public override void OnClick()
@@ -31,13 +46,30 @@ namespace OmniBonk.Scripts.Button
 
         public override void StartHover()
         {
-            onStartHover?.Invoke();
+            if (overrideStartHover)
+            {
+                onStartHover?.Invoke();
+            }
+            else if (background != null)
+            {
+                base.StartHover();
+            }
+
+            onHoverEnterListener?.Invoke();
         }
 
         public override void StopHover()
         {
-            onEndHover?.Invoke();
-        }
+            if (overrideEndHover)
+            {
+                onEndHover?.Invoke();
+            }
+            else if (background != null)
+            {
+                base.StopHover();
+            }
 
+            onHoverExitListener?.Invoke();
+        }
     }
 }

@@ -1,6 +1,7 @@
 using System;
 using Assets.Scripts.Audio.Music;
 using Assets.Scripts.Game.Other;
+using Assets.Scripts.Utility;
 using HarmonyLib;
 using Il2CppSystem.Collections.Generic;
 using Microsoft.Extensions.DependencyInjection;
@@ -23,8 +24,78 @@ namespace OmniBonk.Patches
         private static bool wasPrevKeyHeld;
         private static bool wasNextKeyHeld;
         private static float nextSwitchAllowedTime;
+        private static int lastTrackedClipId;
+        private static float lastObservedTime;
+        private static bool wasPlayingCurrentClip;
+        private static float nextAutoAdvanceAllowedTime;
 
         public static ICustomMusicService Service => cachedService ??= Plugin.Services?.GetService<ICustomMusicService>();
+
+        public static void ResetTrackEndTracking()
+        {
+            lastTrackedClipId = 0;
+            lastObservedTime = 0f;
+            wasPlayingCurrentClip = false;
+        }
+
+        public static void MarkTrackSwitched()
+        {
+            ResetTrackEndTracking();
+            nextAutoAdvanceAllowedTime = Time.unscaledTime + 0.5f;
+        }
+
+        public static void TryAutoAdvanceIfEnded(MusicController controller, ICustomMusicService service)
+        {
+            var source = controller.musicSource;
+            if (source == null)
+            {
+                ResetTrackEndTracking();
+                return;
+            }
+
+            var clip = source.clip;
+            if (clip == null || !service.IsCustomTrack(controller.currentTrack) || source.loop)
+            {
+                ResetTrackEndTracking();
+                return;
+            }
+
+            if (controller.desiredVolume <= 0.001f || MyTime.paused)
+            {
+                return;
+            }
+
+            var clipId = clip.GetInstanceID();
+            var clipLength = clip.length;
+            if (clipId != lastTrackedClipId)
+            {
+                lastTrackedClipId = clipId;
+                lastObservedTime = source.isPlaying ? source.time : 0f;
+                wasPlayingCurrentClip = source.isPlaying;
+                return;
+            }
+
+            if (source.isPlaying)
+            {
+                wasPlayingCurrentClip = true;
+                lastObservedTime = source.time;
+            }
+
+            if (Time.unscaledTime < nextAutoAdvanceAllowedTime || !wasPlayingCurrentClip || clipLength <= 0.5f)
+            {
+                return;
+            }
+
+            var endedWhileStopped = !source.isPlaying && lastObservedTime >= Math.Max(0.5f, clipLength - 1.5f);
+            var reachedEndWhilePlaying = source.isPlaying && source.time >= clipLength - 0.05f;
+            if (!endedWhileStopped && !reachedEndWhilePlaying)
+            {
+                return;
+            }
+
+            MarkTrackSwitched();
+            service.AutoAdvanceTrack();
+        }
 
         public static KeyCode GetPreviousTrackKey()
         {
@@ -323,15 +394,18 @@ namespace OmniBonk.Patches
                 return;
             }
 
+            var shouldLoop = service.ShouldLoopCurrentCustomTrack;
             __instance.isPlayingIntro = false;
-            source.loop = true;
+            source.loop = shouldLoop;
 
             if (musicTrack.loop != null && source.clip != musicTrack.loop)
             {
                 source.clip = musicTrack.loop;
-                source.loop = true;
+                source.loop = shouldLoop;
                 source.Play();
             }
+
+            CustomMusicPatchState.ResetTrackEndTracking();
         }
 
         [HarmonyPostfix]
@@ -346,7 +420,7 @@ namespace OmniBonk.Patches
 
             if (__instance.currentTrack != null && service.IsCustomTrack(__instance.currentTrack))
             {
-                __instance.musicSource.loop = true;
+                __instance.musicSource.loop = service.ShouldLoopCurrentCustomTrack;
             }
         }
 
@@ -366,7 +440,7 @@ namespace OmniBonk.Patches
             }
 
             var pressed = CustomMusicPatchState.PollTrackSwitchDelta(out var delta);
-            if (!Application.isFocused || CustomMusicPatchState.IsTypingInTextInput())
+            if (!Application.isFocused)
             {
                 return;
             }
@@ -376,12 +450,16 @@ namespace OmniBonk.Patches
                 return;
             }
 
-            if (!pressed || !CustomMusicPatchState.TryConsumeHotkeyCooldown())
+            if (!CustomMusicPatchState.IsTypingInTextInput()
+                && pressed
+                && CustomMusicPatchState.TryConsumeHotkeyCooldown())
             {
+                CustomMusicPatchState.MarkTrackSwitched();
+                service.SwitchTrack(delta);
                 return;
             }
 
-            service.SwitchTrack(delta);
+            CustomMusicPatchState.TryAutoAdvanceIfEnded(__instance, service);
         }
     }
 }

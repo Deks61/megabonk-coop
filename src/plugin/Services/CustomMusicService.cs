@@ -21,6 +21,8 @@ namespace OmniBonk.Services
         bool IsEnabled { get; }
         bool IsCustomMusicOnlyActive { get; }
         bool HasReadyTracks { get; }
+        bool ShouldLoopCurrentCustomTrack { get; }
+        bool IsShuffleEnabled { get; }
         string SelectedCustomTrackId { get; }
         string MusicDirectory { get; }
 
@@ -37,6 +39,7 @@ namespace OmniBonk.Services
         int SanitizeNetworkTrackIndex(int index);
 
         void SwitchTrack(int delta);
+        void AutoAdvanceTrack();
     }
 
     internal sealed class CustomMusicService : ICustomMusicService
@@ -67,7 +70,7 @@ namespace OmniBonk.Services
         private readonly ManualLogSource logger;
         private readonly CustomMusicLibraryService libraryService;
         private readonly object stateLock = new();
-        private readonly System.Random random = new();
+        private readonly CustomTrackShuffleQueue shuffleQueue = new();
 
         private readonly Dictionary<string, CustomTrackRecord> recordsById = new(StringComparer.Ordinal);
         private readonly Dictionary<int, CustomTrackRecord> recordsByInstanceId = new();
@@ -78,6 +81,7 @@ namespace OmniBonk.Services
         private CancellationTokenSource syncCts;
         private int syncStarted;
         private volatile int manifestMusicMode = (int)CustomMusicMode.Both;
+        private int manifestShuffleTracksState = -1;
         private volatile string selectedCustomTrackId;
         private string lastPlayedCustomTrackId;
         private int vanillaTrackCount;
@@ -113,6 +117,36 @@ namespace OmniBonk.Services
         public bool IsCustomMusicOnlyActive =>
             HasReadyTracks && ResolveActiveMode() == CustomMusicMode.CustomOnly;
 
+        public bool ShouldLoopCurrentCustomTrack
+        {
+            get
+            {
+                lock (stateLock)
+                {
+                    return readyTracks.Count <= 1;
+                }
+            }
+        }
+
+        public bool IsShuffleEnabled
+        {
+            get
+            {
+                var state = Volatile.Read(ref manifestShuffleTracksState);
+                if (state == 0)
+                {
+                    return false;
+                }
+
+                if (state == 1)
+                {
+                    return true;
+                }
+
+                return ModConfig.ShuffleCustomMusic?.Value ?? true;
+            }
+        }
+
         public string SelectedCustomTrackId => selectedCustomTrackId;
 
         public string MusicDirectory { get; }
@@ -138,6 +172,12 @@ namespace OmniBonk.Services
             return CustomMusicMode.Both;
         }
 
+        private void UpdateManifestShuffleState(bool? shuffleTracks)
+        {
+            var encoded = shuffleTracks.HasValue ? (shuffleTracks.Value ? 1 : 0) : -1;
+            Volatile.Write(ref manifestShuffleTracksState, encoded);
+        }
+
         private void TryRefreshManifestMode()
         {
             try
@@ -146,6 +186,7 @@ namespace OmniBonk.Services
                 {
                     var manifest = libraryService.LoadManifest();
                     manifestMusicMode = (int)manifest.ResolveMusicMode();
+                    UpdateManifestShuffleState(manifest.ShuffleTracks);
                 }
             }
             catch (Exception ex)
@@ -215,6 +256,7 @@ namespace OmniBonk.Services
                 var manifest = libraryService.ReconcileManifest();
                 var mode = manifest.ResolveMusicMode();
                 manifestMusicMode = (int)mode;
+                UpdateManifestShuffleState(manifest.ShuffleTracks);
 
                 if (mode == CustomMusicMode.OriginalOnly)
                 {
@@ -549,6 +591,7 @@ namespace OmniBonk.Services
                 {
                     selectedCustomTrackId = record.Id;
                     lastPlayedCustomTrackId = record.Id;
+                    shuffleQueue.MarkPlayed(record.Id);
                     return;
                 }
             }
@@ -583,7 +626,11 @@ namespace OmniBonk.Services
                 if (explicitTrack != null)
                 {
                     EnsureTrackLoaded(explicitTrack);
-                    lastPlayedCustomTrackId = wantedId;
+                    lock (stateLock)
+                    {
+                        lastPlayedCustomTrackId = wantedId;
+                        shuffleQueue.MarkPlayed(wantedId);
+                    }
                     return explicitTrack;
                 }
             }
@@ -593,7 +640,7 @@ namespace OmniBonk.Services
                 return null;
             }
 
-            var picked = PickRandomCustomTrack(customTracks);
+            var picked = PickNextCustomTrack(customTracks, currentTrackId: null);
             if (picked == null)
             {
                 return null;
@@ -605,50 +652,65 @@ namespace OmniBonk.Services
                 if (recordsByInstanceId.TryGetValue(picked.GetInstanceID(), out var pickedRecord))
                 {
                     lastPlayedCustomTrackId = pickedRecord.Id;
+                    shuffleQueue.MarkPlayed(pickedRecord.Id);
                 }
             }
 
             return picked;
         }
 
-        private MusicTrack PickRandomCustomTrack(IReadOnlyList<MusicTrack> customTracks)
+        private MusicTrack PickNextCustomTrack(IReadOnlyList<MusicTrack> customTracks, string currentTrackId)
         {
-            if (customTracks.Count == 0)
+            var candidateIds = CollectTrackIds(customTracks);
+            if (candidateIds.Count == 0)
             {
                 return null;
             }
 
-            if (customTracks.Count == 1)
-            {
-                return customTracks[0];
-            }
-
+            string nextId;
+            var shuffle = IsShuffleEnabled;
             lock (stateLock)
             {
-                var candidates = new List<MusicTrack>(customTracks.Count);
-                for (var i = 0; i < customTracks.Count; i++)
+                nextId = shuffleQueue.Next(candidateIds, currentTrackId, shuffle);
+            }
+
+            return FindTrackById(nextId);
+        }
+
+        private List<string> CollectTrackIds(IReadOnlyList<MusicTrack> tracks)
+        {
+            var ids = new List<string>(tracks.Count);
+            lock (stateLock)
+            {
+                for (var i = 0; i < tracks.Count; i++)
                 {
-                    var candidate = customTracks[i];
+                    var candidate = tracks[i];
                     if (candidate == null)
                     {
                         continue;
                     }
 
                     if (recordsByInstanceId.TryGetValue(candidate.GetInstanceID(), out var rec)
-                        && string.Equals(rec.Id, lastPlayedCustomTrackId, StringComparison.Ordinal))
+                        && !string.IsNullOrEmpty(rec.Id))
                     {
-                        continue;
+                        ids.Add(rec.Id);
                     }
-
-                    candidates.Add(candidate);
                 }
+            }
 
-                if (candidates.Count == 0)
-                {
-                    return customTracks[random.Next(customTracks.Count)];
-                }
+            return ids;
+        }
 
-                return candidates[random.Next(candidates.Count)];
+        private string GetTrackId(MusicTrack track)
+        {
+            if (track == null)
+            {
+                return null;
+            }
+
+            lock (stateLock)
+            {
+                return recordsByInstanceId.TryGetValue(track.GetInstanceID(), out var rec) ? rec.Id : null;
             }
         }
 
@@ -787,7 +849,7 @@ namespace OmniBonk.Services
                 controller.PlayMusicTrack(nextTrack);
                 if (IsCustomTrack(nextTrack) && controller.musicSource != null)
                 {
-                    controller.musicSource.loop = true;
+                    controller.musicSource.loop = ShouldLoopCurrentCustomTrack;
                 }
             }
             catch (Exception playEx)
@@ -797,6 +859,92 @@ namespace OmniBonk.Services
             }
 
             ShowTrackToast(nextTrack.trackName);
+        }
+
+        public void AutoAdvanceTrack()
+        {
+            if (!IsEnabled)
+            {
+                return;
+            }
+
+            var controller = MusicController.Instance;
+            if (controller == null)
+            {
+                return;
+            }
+
+            var customTracks = GetOrCreateCustomTracks();
+            if (customTracks.Count <= 1)
+            {
+                return;
+            }
+
+            var currentId = GetTrackId(controller.currentTrack);
+            var candidateIds = CollectTrackIds(customTracks);
+            if (candidateIds.Count <= 1)
+            {
+                return;
+            }
+
+            var maxAttempts = Math.Min(candidateIds.Count, 5);
+            var shuffle = IsShuffleEnabled;
+
+            for (var attempt = 0; attempt < maxAttempts; attempt++)
+            {
+                string nextId;
+                lock (stateLock)
+                {
+                    nextId = shuffleQueue.Next(candidateIds, currentId, shuffle);
+                }
+
+                if (string.IsNullOrEmpty(nextId))
+                {
+                    return;
+                }
+
+                var nextTrack = FindTrackById(nextId);
+                if (nextTrack == null)
+                {
+                    currentId = nextId;
+                    continue;
+                }
+
+                EnsureTrackLoaded(nextTrack);
+                if (nextTrack.loop == null)
+                {
+                    logger.LogWarning($"[CustomMusic] Auto-advance skipped '{nextTrack.trackName}' (AudioClip failed to load).");
+                    currentId = nextId;
+                    continue;
+                }
+
+                lock (stateLock)
+                {
+                    lastPlayedCustomTrackId = nextId;
+                    shuffleQueue.MarkPlayed(nextId);
+                }
+
+                try
+                {
+                    controller.PlayMusicTrack(nextTrack);
+                    if (controller.musicSource != null)
+                    {
+                        controller.musicSource.loop = ShouldLoopCurrentCustomTrack;
+                    }
+                }
+                catch (Exception playEx)
+                {
+                    logger.LogWarning($"[CustomMusic] Auto-advance failed to play '{nextTrack.trackName}': {playEx.Message}");
+                    currentId = nextId;
+                    continue;
+                }
+
+                logger.LogInfo($"[CustomMusic] Auto-advanced to '{nextTrack.trackName}' (shuffle={shuffle}).");
+                ShowTrackToast(nextTrack.trackName);
+                return;
+            }
+
+            logger.LogWarning($"[CustomMusic] Auto-advance gave up after {maxAttempts} failed attempt(s).");
         }
 
         private List<MusicTrack> BuildSwitchPlaylist()

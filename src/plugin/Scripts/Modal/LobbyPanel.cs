@@ -2,6 +2,7 @@ using OmniBonk.Configuration;
 using OmniBonk.Helpers;
 using OmniBonk.Scripts.Button;
 using OmniBonk.Services;
+using Il2CppInterop.Runtime.Attributes;
 using Microsoft.Extensions.DependencyInjection;
 using System;
 using System.Collections.Generic;
@@ -53,6 +54,36 @@ namespace OmniBonk.Scripts.Modal
 
         private const float StatusHoldSeconds = 4f;
 
+        private const float OptionsHintBoxWidth = 450f;
+        private const float OptionsHintBoxHeight = 98f;
+        private const float OptionsHintBottomMargin = 22f;
+        // Raises the options button column above the hint box (Buttons bottom is -763; hint top is -665; 12px gap).
+        private const float OptionsHintBottomLift = 110f;
+
+        private const string DefaultOptionsHint =
+            "Наведите на настройку, чтобы увидеть описание. Настройки с пометкой [Хост] применяются для всей команды.";
+        private const string HintSaveKey = "save";
+        private const string HintSave =
+            "[Локально] Разрешает сохранять ваш прогресс, статистику и настройки в коопе. При ВЫКЛ кооп-забеги не меняют ваш сейв (таблицы лидеров Steam всегда отключены в коопе).";
+        private const string HintSharedExpKey = "sharedExp";
+        private const string HintSharedExp =
+            "[Хост] Полученный опыт (XP) делится между всеми игроками. Прокачки, золото, сундуки, Торговец и Микроволновка остаются индивидуальными и без паузы.";
+        private const string HintProjectileCapKey = "projectileCap";
+        private const string HintProjectileCap =
+            "[Хост] Снимает ванильное ограничение в 80 снарядов за один залп оружия. Может снизить FPS на поздних стадиях.";
+        private const string HintEnemyCapKey = "enemyCap";
+        private const string HintEnemyCap =
+            "[Хост] Снимает лимит одновременных врагов на карте (до 100 000 вместо кооп-лимита 500–1000). Сильно нагружает CPU и сеть.";
+        private const string HintChestSkipKey = "chestSkip";
+        private const string HintChestSkip =
+            "[Хост] Автоматически пропускает анимацию и окно открытия сундуков для всей команды — предметы выдаются сразу.";
+        private const string HintDuoShrineKey = "duoShrine";
+        private const string HintDuoShrine =
+            "[Хост] Когда 2 и более игрока одновременно заряжают Алтарь зарядки, скорость зарядки увеличивается в 1.5 раза.";
+        private const string HintEndlessKey = "endless";
+        private const string HintEndless =
+            "[Хост] Работает на Forest, Desert и Graveyard: после финального босса забег продолжается бесконечно (3 комнаты → босс). С каждым кругом HP врагов ×1.5, урон ×1.25.";
+
         private float statusClearAt;
 
         private MainMenu mainMenu;
@@ -92,6 +123,10 @@ namespace OmniBonk.Scripts.Modal
         private CustomButton duoShrineToggleButton;
         private CustomButton endlessToggleButton;
         private CustomButton optionsBackButton;
+
+        private GameObject optionsHintBox;
+        private TextMeshProUGUI optionsHintText;
+        private string hoveredOptionKey;
 
         /// <summary>The options view replaces the member list and button column.</summary>
         private bool showingOptions;
@@ -200,6 +235,11 @@ namespace OmniBonk.Scripts.Modal
                 + $"asset service: {uiAssetService != null}");
         }
 
+        public void OnEnable()
+        {
+            ResetOptionsHint();
+        }
+
         public void Start()
         {
             Build();
@@ -247,6 +287,7 @@ namespace OmniBonk.Scripts.Modal
             EventManager.SubscribeLobbyStartRequestedEvents(OnLobbyStartRequested);
 
             CreateButtons();
+            CreateOptionsHintBox();
 
             lobbyWindow = root.AddComponent<Window>();
 
@@ -438,6 +479,118 @@ namespace OmniBonk.Scripts.Modal
             duoShrineToggleButton = CreateButton("DuoShrineToggleButton", "Дуо-алтари: ВЫКЛ", OnDuoShrineToggleClicked);
             endlessToggleButton = CreateButton("EndlessToggleButton", "Бесконечный режим: ВЫКЛ", OnEndlessToggleClicked);
             optionsBackButton = CreateButton("OptionsBackButton", "Назад", OnOptionsBackClicked);
+
+            BindOptionTooltip(saveToggleButton, HintSaveKey, HintSave);
+            BindOptionTooltip(sharedExpToggleButton, HintSharedExpKey, HintSharedExp);
+            BindOptionTooltip(projectileCapToggleButton, HintProjectileCapKey, HintProjectileCap);
+            BindOptionTooltip(enemyCapToggleButton, HintEnemyCapKey, HintEnemyCap);
+            BindOptionTooltip(chestSkipToggleButton, HintChestSkipKey, HintChestSkip);
+            BindOptionTooltip(duoShrineToggleButton, HintDuoShrineKey, HintDuoShrine);
+            BindOptionTooltip(endlessToggleButton, HintEndlessKey, HintEndless);
+        }
+
+        [HideFromIl2Cpp]
+        private void CreateOptionsHintBox()
+        {
+            var panel = buttonContainer?.parent;
+            if (panel == null)
+            {
+                return;
+            }
+
+            optionsHintBox = new GameObject("OptionsHintBox");
+            optionsHintBox.transform.SetParent(panel, false);
+
+            var boxRect = optionsHintBox.AddComponent<RectTransform>();
+            boxRect.anchorMin = new Vector2(0.5f, 0f);
+            boxRect.anchorMax = new Vector2(0.5f, 0f);
+            boxRect.pivot = new Vector2(0.5f, 0f);
+            boxRect.anchoredPosition = new Vector2(0f, OptionsHintBottomMargin);
+            boxRect.sizeDelta = new Vector2(OptionsHintBoxWidth, OptionsHintBoxHeight);
+
+            var borderImage = optionsHintBox.AddComponent<Image>();
+            borderImage.color = new Color(0.353f, 0.290f, 0.204f, 0.85f);
+            borderImage.raycastTarget = false;
+
+            var fillObj = new GameObject("Fill");
+            fillObj.transform.SetParent(optionsHintBox.transform, false);
+
+            var fillRect = fillObj.AddComponent<RectTransform>();
+            fillRect.anchorMin = Vector2.zero;
+            fillRect.anchorMax = Vector2.one;
+            fillRect.offsetMin = new Vector2(2f, 2f);
+            fillRect.offsetMax = new Vector2(-2f, -2f);
+
+            var fillImage = fillObj.AddComponent<Image>();
+            fillImage.color = new Color(0.055f, 0.047f, 0.039f, 0.90f);
+            fillImage.raycastTarget = false;
+
+            var textObj = new GameObject("HintText");
+            textObj.transform.SetParent(fillObj.transform, false);
+
+            var textRect = textObj.AddComponent<RectTransform>();
+            textRect.anchorMin = Vector2.zero;
+            textRect.anchorMax = Vector2.one;
+            textRect.offsetMin = new Vector2(12f, 8f);
+            textRect.offsetMax = new Vector2(-12f, -8f);
+
+            optionsHintText = textObj.AddComponent<TextMeshProUGUI>();
+            optionsHintText.text = DefaultOptionsHint;
+            optionsHintText.fontSize = 15f;
+            optionsHintText.enableWordWrapping = true;
+            optionsHintText.alignment = TextAlignmentOptions.MidlineLeft;
+            optionsHintText.color = new Color(0.91f, 0.86f, 0.75f, 1f);
+            optionsHintText.raycastTarget = false;
+
+            ApplyGameFontTo(optionsHintText);
+
+            optionsHintBox.SetActive(false);
+        }
+
+        [HideFromIl2Cpp]
+        private void BindOptionTooltip(CustomButton button, string key, string hint)
+        {
+            if (button == null)
+            {
+                return;
+            }
+
+            button.SetHoverListeners(
+                () => OnOptionHoverEnter(key, hint),
+                () => OnOptionHoverExit(key));
+        }
+
+        [HideFromIl2Cpp]
+        private void OnOptionHoverEnter(string key, string hint)
+        {
+            hoveredOptionKey = key;
+            SetOptionsHintText(hint);
+        }
+
+        [HideFromIl2Cpp]
+        private void OnOptionHoverExit(string key)
+        {
+            if (hoveredOptionKey == key)
+            {
+                hoveredOptionKey = null;
+                SetOptionsHintText(DefaultOptionsHint);
+            }
+        }
+
+        [HideFromIl2Cpp]
+        private void ResetOptionsHint()
+        {
+            hoveredOptionKey = null;
+            SetOptionsHintText(DefaultOptionsHint);
+        }
+
+        [HideFromIl2Cpp]
+        private void SetOptionsHintText(string text)
+        {
+            if (optionsHintText != null)
+            {
+                optionsHintText.text = text;
+            }
         }
 
         /// <summary>Recreates rows rather than diffing: at most six, twice a second.</summary>
@@ -628,6 +781,16 @@ namespace OmniBonk.Scripts.Modal
             // The rule would cut through the moved column. Optional in the prefab.
             buttonContainer.parent?.Find("FooterRule")?.gameObject.SetActive(!options);
 
+            // Hide transient lobby status in options view so expanded buttons never overlap it.
+            if (statusTextField != null)
+            {
+                statusTextField.gameObject.SetActive(!options);
+            }
+
+            if (optionsHintBox != null)
+            {
+                optionsHintBox.SetActive(options);
+            }
 
             // GetComponent, not a cast: see WarnIfButtonColumnOverflows.
             var column = buttonContainer.GetComponent<RectTransform>();
@@ -650,9 +813,9 @@ namespace OmniBonk.Scripts.Modal
                 var memberTop = members.localPosition.y + members.rect.yMax;
                 var columnTop = column.localPosition.y + column.rect.yMax;
 
-                // Only the top moves, so the column grows: 8 buttons need 486 units of the prefab's 430.
+                // Top moves up to Members; bottom lifts above OptionsHintBox (563 units for 486 of buttons).
                 var shift = new Vector2(0f, Mathf.Max(0f, memberTop - columnTop));
-                column.offsetMin = columnOffsetMin;
+                column.offsetMin = new Vector2(columnOffsetMin.x, columnOffsetMin.y + OptionsHintBottomLift);
                 column.offsetMax = columnOffsetMax + shift;
             }
             else
@@ -679,6 +842,7 @@ namespace OmniBonk.Scripts.Modal
         {
             showingOptions = show;
             warnedAboutButtonOverflow = false;
+            ResetOptionsHint();
             Refresh();
         }
 
@@ -695,6 +859,7 @@ namespace OmniBonk.Scripts.Modal
             ModConfig.AllowSavesDuringNetplay.Value = !ModConfig.AllowSavesDuringNetplay.Value;
             ModConfig.Save();
 
+            OnOptionHoverEnter(HintSaveKey, HintSave);
             Refresh();
         }
 
@@ -705,6 +870,7 @@ namespace OmniBonk.Scripts.Modal
             ModConfig.EnabledSharedExperience.Value = !ModConfig.EnabledSharedExperience.Value;
             ModConfig.Save();
 
+            OnOptionHoverEnter(HintSharedExpKey, HintSharedExp);
             Refresh();
         }
 
@@ -716,6 +882,7 @@ namespace OmniBonk.Scripts.Modal
             ModConfig.NoProjectileCap.Value = !ModConfig.NoProjectileCap.Value;
             ModConfig.Save();
 
+            OnOptionHoverEnter(HintProjectileCapKey, HintProjectileCap);
             Refresh();
         }
         private void OnEnemyCapToggleClicked()
@@ -725,6 +892,7 @@ namespace OmniBonk.Scripts.Modal
             ModConfig.NoEnemyCap.Value = !ModConfig.NoEnemyCap.Value;
             ModConfig.Save();
 
+            OnOptionHoverEnter(HintEnemyCapKey, HintEnemyCap);
             Refresh();
         }
         private void OnChestSkipToggleClicked()
@@ -734,6 +902,7 @@ namespace OmniBonk.Scripts.Modal
             ModConfig.SkipChestAnimation.Value = !ModConfig.SkipChestAnimation.Value;
             ModConfig.Save();
 
+            OnOptionHoverEnter(HintChestSkipKey, HintChestSkip);
             Refresh();
         }
         private void OnDuoShrineToggleClicked()
@@ -743,6 +912,7 @@ namespace OmniBonk.Scripts.Modal
             ModConfig.ShrineDuoBoost.Value = !ModConfig.ShrineDuoBoost.Value;
             ModConfig.Save();
 
+            OnOptionHoverEnter(HintDuoShrineKey, HintDuoShrine);
             Refresh();
         }
         private void OnEndlessToggleClicked()
@@ -752,6 +922,7 @@ namespace OmniBonk.Scripts.Modal
             ModConfig.EndlessRun.Value = !ModConfig.EndlessRun.Value;
             ModConfig.Save();
 
+            OnOptionHoverEnter(HintEndlessKey, HintEndless);
             Refresh();
         }
 

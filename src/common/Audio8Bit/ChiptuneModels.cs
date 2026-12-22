@@ -18,7 +18,11 @@ namespace OmniBonk.Common.Audio8Bit
 
         public string? MusicMode { get; set; }
 
+        public bool? ShuffleTracks { get; set; }
+
         public List<CustomTrackEntry> Tracks { get; set; } = new List<CustomTrackEntry>();
+
+        public bool ResolveShuffleTracks(bool fallback = true) => ShuffleTracks ?? fallback;
 
         public CustomMusicMode ResolveMusicMode()
         {

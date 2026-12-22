@@ -1,4 +1,5 @@
 using BepInEx.Configuration;
+using OmniBonk.Common.Saves;
 using UnityEngine;
 
 namespace OmniBonk.Configuration
@@ -63,8 +64,10 @@ namespace OmniBonk.Configuration
         public static ConfigEntry<bool> LogUnityMessageStackTraces { get; private set; }
         public static ConfigEntry<bool> EnableCustomMusic { get; private set; }
         public static ConfigEntry<bool> CustomMusicOnly { get; private set; }
+        public static ConfigEntry<bool> ShuffleCustomMusic { get; private set; }
         public static ConfigEntry<string> PreviousTrackKey { get; private set; }
         public static ConfigEntry<string> NextTrackKey { get; private set; }
+        public static ConfigEntry<int> ActiveSaveSlot { get; private set; }
 
         public static void Initialize(ConfigFile config)
         {
@@ -480,6 +483,12 @@ namespace OmniBonk.Configuration
                 false,
                 "When enabled (or set in manifest.json) and at least one custom track is ready, play only custom tracks during runs."
             );
+            ShuffleCustomMusic = config.Bind(
+                "CustomMusic",
+                "ShuffleCustomMusic",
+                true,
+                "Перемешивать кастомные треки без повторов при автопереключении / Shuffle custom tracks without repeats."
+            );
             PreviousTrackKey = config.Bind(
                 "CustomMusic",
                 "PreviousTrackKey",
@@ -491,6 +500,15 @@ namespace OmniBonk.Configuration
                 "NextTrackKey",
                 "F8",
                 "Hotkey to switch to the next music track during a run (Unity KeyCode name, e.g. F8)."
+            );
+            ActiveSaveSlot = config.Bind(
+                "SaveSlots",
+                "ActiveSaveSlot",
+                SaveSlotPaths.MinSlot,
+                new ConfigDescription(
+                    "Активный слот сохранений (1 = основной сейв в CloudDir, 2-5 = изолированные слоты вне Steam Cloud).",
+                    new AcceptableValueRange<int>(SaveSlotPaths.MinSlot, SaveSlotPaths.MaxSlot)
+                )
             );
         }
 

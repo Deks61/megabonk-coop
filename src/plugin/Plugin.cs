@@ -208,6 +208,7 @@ namespace OmniBonk
             ClassInjector.RegisterTypeInIl2Cpp<LoadingModal>();
             ClassInjector.RegisterTypeInIl2Cpp<ChangelogModal>();
             ClassInjector.RegisterTypeInIl2Cpp<VersionMismatchModal>();
+            ClassInjector.RegisterTypeInIl2Cpp<SaveSlotsPanel>();
             ClassInjector.RegisterTypeInIl2Cpp<TeamRunSummaryPanel>();
             ClassInjector.RegisterTypeInIl2Cpp<TargetSwitcher>();
             ClassInjector.RegisterTypeInIl2Cpp<TargetSwitcherManager>();
@@ -274,6 +275,7 @@ namespace OmniBonk
             services.AddSingleton<INetplaySessionService, NetplaySessionService>();
             services.AddSingleton<IDiscordRichPresenceService, DiscordRichPresenceService>();
             services.AddSingleton<ICustomMusicService, CustomMusicService>();
+            services.AddSingleton<ISaveSlotService, SaveSlotService>();
 
             Services = services.BuildServiceProvider();
 

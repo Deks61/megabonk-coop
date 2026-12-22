@@ -93,6 +93,8 @@ namespace OmniBonk.Scripts
         private int lastDirectMouseFrame = -1;
         private int lastEligibleCount = -1;
         private int lastDisplayIndex = -1;
+        private bool hasLoggedSpectatorEntry = false;
+        private bool hasLoggedInputSource = false;
 
         private static Func<string, float>? unityGetAxisRaw;
         private static bool unityGetAxisRawResolved = false;
@@ -271,6 +273,42 @@ namespace OmniBonk.Scripts
             }
         }
 
+        [HideFromIl2Cpp]
+        public static bool IsDeathScreenVisible(DeathScreen? deathScreen)
+        {
+            if (deathScreen == null)
+            {
+                return false;
+            }
+
+            if (deathScreen.canvasGroup != null && deathScreen.canvasGroup.gameObject.activeInHierarchy)
+            {
+                return true;
+            }
+
+            if (deathScreen.deadUiWindow != null && deathScreen.deadUiWindow.activeInHierarchy)
+            {
+                return true;
+            }
+
+            if (deathScreen.blocksUi != null && deathScreen.blocksUi.gameObject.activeInHierarchy)
+            {
+                return true;
+            }
+
+            if (deathScreen.victoryScreen != null && deathScreen.victoryScreen.activeInHierarchy)
+            {
+                return true;
+            }
+
+            if (deathScreen.statsWindow != null && deathScreen.statsWindow.activeInHierarchy)
+            {
+                return true;
+            }
+
+            return false;
+        }
+
         public static bool IsSpectatorInputBlocked(bool allowWhenDead = true)
         {
             var uiManager = UiManager.Instance;
@@ -281,7 +319,7 @@ namespace OmniBonk.Scripts
                     return true;
                 }
 
-                if (uiManager.deathScreen != null && uiManager.deathScreen.gameObject.activeInHierarchy)
+                if (IsDeathScreenVisible(uiManager.deathScreen))
                 {
                     return true;
                 }
@@ -418,9 +456,14 @@ namespace OmniBonk.Scripts
             if (Mathf.Abs(mouseX) > 0.0001f || Mathf.Abs(mouseY) > 0.0001f)
             {
                 AddRotation(mouseX * baseSens * invertX, -mouseY * baseSens * invertY);
+                lastDirectMouseFrame = Time.frameCount;
+                if (!hasLoggedInputSource)
+                {
+                    hasLoggedInputSource = true;
+                    Plugin.Log.LogInfo(
+                        $"[spectator-cam] Input source=DirectMouseLook (blocked={IsSpectatorInputBlocked(allowWhenDead: true)}, cursorLock={Cursor.lockState}, lastCameraInputFrame={lastCameraInputFrame}, frame={Time.frameCount}).");
+                }
             }
-
-            lastDirectMouseFrame = Time.frameCount;
         }
 
         public void UpdateFromPlayerRotation(Vector3 playerRotation)
@@ -444,6 +487,12 @@ namespace OmniBonk.Scripts
             if (deltaPitch < -180f) deltaPitch += 360f;
 
             AddRotation(deltaYaw, deltaPitch);
+            if (!hasLoggedInputSource && (Mathf.Abs(deltaYaw) > 0.0001f || Mathf.Abs(deltaPitch) > 0.0001f))
+            {
+                hasLoggedInputSource = true;
+                Plugin.Log.LogInfo(
+                    $"[spectator-cam] Input source=CameraInput_Prefix (blocked={IsSpectatorInputBlocked(allowWhenDead: true)}, cursorLock={Cursor.lockState}, frame={frame}).");
+            }
 
             lastPlayerRotation = playerRotation;
         }
@@ -546,46 +595,84 @@ namespace OmniBonk.Scripts
         }
 
         [HideFromIl2Cpp]
-        private static void PrepareCameraForSpectator(PlayerCamera? playerCam)
+        private void LogSpectatorEntryDiagnostics(PlayerCamera? playerCam)
         {
-            if (playerCam == null)
+            if (hasLoggedSpectatorEntry)
             {
                 return;
             }
 
-            if (playerCam.enabled)
-            {
-                playerCam.enabled = false;
-            }
+            hasLoggedSpectatorEntry = true;
+            var deathScreenVisible = IsDeathScreenVisible(UiManager.Instance?.deathScreen);
+            var blocked = IsSpectatorInputBlocked(allowWhenDead: true);
+            var camState = playerCam != null ? playerCam.cameraState.ToString() : "<null>";
+            var activeWin = WindowManager.activeWindow != null ? WindowManager.activeWindow.name : "<none>";
+            Plugin.Log.LogInfo(
+                $"[spectator-cam] Entered spectator mode={Mode}, IsSpectatorInputBlocked={blocked}, deathScreenVisible={deathScreenVisible}, Cursor.lockState={Cursor.lockState}, Cursor.visible={Cursor.visible}, cameraState={camState}, activeWindow={activeWin}.");
+        }
 
-            try
+        [HideFromIl2Cpp]
+        private static void PrepareCameraForSpectator(PlayerCamera? playerCam)
+        {
+            if (playerCam != null)
             {
-                playerCam.HideDeathCamera();
-            }
-            catch (Exception ex)
-            {
-                Plugin.Log.LogWarning($"[spectator-cam] HideDeathCamera threw: {ex.Message}");
-            }
-
-            try
-            {
-                if (playerCam.deathCamera != null)
+                if (playerCam.cameraState == PlayerCamera.ECameraState.Death)
                 {
-                    playerCam.deathCamera.enabled = false;
+                    try
+                    {
+                        playerCam.SetCameraState(PlayerCamera.ECameraState.Player3rd);
+                    }
+                    catch (Exception ex)
+                    {
+                        Plugin.Log.LogWarning($"[spectator-cam] SetCameraState(Player3rd) threw: {ex.Message}");
+                    }
+
+                    if (playerCam.cameraState == PlayerCamera.ECameraState.Death)
+                    {
+                        playerCam.cameraState = PlayerCamera.ECameraState.Player3rd;
+                    }
+                }
+
+                if (playerCam.enabled)
+                {
+                    playerCam.enabled = false;
+                }
+
+                try
+                {
+                    playerCam.HideDeathCamera();
+                }
+                catch (Exception ex)
+                {
+                    Plugin.Log.LogWarning($"[spectator-cam] HideDeathCamera threw: {ex.Message}");
+                }
+
+                try
+                {
+                    if (playerCam.deathCamera != null)
+                    {
+                        playerCam.deathCamera.enabled = false;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Plugin.Log.LogWarning($"[spectator-cam] Disabling deathCamera threw: {ex.Message}");
+                }
+
+                if (playerCam.camera != null)
+                {
+                    var camTransform = playerCam.camera.transform;
+                    if (camTransform.parent != null)
+                    {
+                        camTransform.SetParent(null, worldPositionStays: true);
+                    }
                 }
             }
-            catch (Exception ex)
-            {
-                Plugin.Log.LogWarning($"[spectator-cam] Disabling deathCamera threw: {ex.Message}");
-            }
 
-            if (playerCam.camera != null)
+            if (!IsSpectatorInputBlocked(allowWhenDead: true) && WindowManager.activeWindow == null)
             {
-                var camTransform = playerCam.camera.transform;
-                if (camTransform.parent != null)
-                {
-                    camTransform.SetParent(null, worldPositionStays: true);
-                }
+                Cursor.lockState = CursorLockMode.Locked;
+                Cursor.visible = false;
             }
         }
 
@@ -614,6 +701,8 @@ namespace OmniBonk.Scripts
 
             if (!wasSpectating)
             {
+                hasLoggedSpectatorEntry = false;
+                hasLoggedInputSource = false;
                 if (playerCam?.camera != null)
                 {
                     var cameraEuler = playerCam.camera.transform.eulerAngles;
@@ -627,6 +716,8 @@ namespace OmniBonk.Scripts
                     yaw = 0f;
                     pitch = 10f;
                 }
+
+                LogSpectatorEntryDiagnostics(playerCam);
             }
 
             UpdateUI();
@@ -665,6 +756,8 @@ namespace OmniBonk.Scripts
 
             if (!wasSpectating)
             {
+                hasLoggedSpectatorEntry = false;
+                hasLoggedInputSource = false;
                 if (playerCam?.camera != null)
                 {
                     var cameraEuler = playerCam.camera.transform.eulerAngles;
@@ -678,6 +771,8 @@ namespace OmniBonk.Scripts
                     yaw = 0f;
                     pitch = 10f;
                 }
+
+                LogSpectatorEntryDiagnostics(playerCam);
             }
 
             hasLastPlayerRotation = false;
@@ -778,6 +873,8 @@ namespace OmniBonk.Scripts
             lastDirectMouseFrame = -1;
             lastEligibleCount = -1;
             lastDisplayIndex = -1;
+            hasLoggedSpectatorEntry = false;
+            hasLoggedInputSource = false;
             smoothedTargetPosition = Vector3.zero;
             currentZ = cameraDistance;
             wasLeftClickPressed = false;
