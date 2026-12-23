@@ -18,5 +18,6 @@ namespace OmniBonk.Common.Messages
     public partial class Specific
     {
         public int ShadyGuyRarity { get; set; }
+        public bool? IsGoldenShrine { get; set; }
     }
 }

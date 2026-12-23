@@ -1,8 +1,10 @@
 ﻿
 using Assets.Scripts.Inventory__Items__Pickups.Interactables;
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using UnityEngine;
+using Object = UnityEngine.Object;
 
 namespace OmniBonk.Services
 {
@@ -11,9 +13,12 @@ namespace OmniBonk.Services
         public uint AddChest(Object chestObject);
 
         public void PushNextChestId(uint chestId);
+        public void DiscardPendingChestId(uint chestId);
         public uint? SetNextChest(Object chestObject);
         public Object? GetChest(uint chestId);
         public void RemoveChest(uint chestId);
+        public bool MarkChestProcessed(uint chestId);
+        public bool IsChestProcessed(uint chestId);
         public KeyValuePair<uint, Object> GetChestByReference(OpenChest instance);
         public void RecordChestTransform(uint chestId, Vector3 position, Quaternion rotation);
         public IReadOnlyList<(uint ChestId, Vector3 Position, Quaternion Rotation)> GetAllActiveChestSpawns();
@@ -23,7 +28,9 @@ namespace OmniBonk.Services
     {
         private readonly ConcurrentDictionary<uint, Object> chests = [];
         private readonly ConcurrentDictionary<uint, (Vector3 Position, Quaternion Rotation)> chestTransforms = [];
-        private readonly ConcurrentQueue<uint> nextIds = [];
+        private readonly ConcurrentDictionary<uint, byte> processedChestIds = [];
+        private readonly object nextIdsLock = new();
+        private readonly Queue<uint> nextIds = [];
         private uint nextChestId = 0;
         public uint AddChest(Object chestObject)
         {
@@ -36,21 +43,55 @@ namespace OmniBonk.Services
 
         public void PushNextChestId(uint chestId)
         {
-            nextIds.Enqueue(chestId);
+            lock (nextIdsLock)
+            {
+                nextIds.Enqueue(chestId);
+            }
+        }
+
+        public void DiscardPendingChestId(uint chestId)
+        {
+            lock (nextIdsLock)
+            {
+                if (nextIds.Count == 0)
+                {
+                    return;
+                }
+
+                var retained = new Queue<uint>(nextIds.Count);
+                var discarded = false;
+                while (nextIds.Count > 0)
+                {
+                    var id = nextIds.Dequeue();
+                    if (!discarded && id == chestId)
+                    {
+                        discarded = true;
+                        continue;
+                    }
+                    retained.Enqueue(id);
+                }
+
+                while (retained.Count > 0)
+                {
+                    nextIds.Enqueue(retained.Dequeue());
+                }
+            }
         }
 
         public uint? SetNextChest(Object chestObject)
         {
-            if (nextIds.TryDequeue(out var chestId))
+            uint chestId;
+            lock (nextIdsLock)
             {
-                chests.TryAdd(chestId, chestObject);
-                return chestId;
+                if (!nextIds.TryDequeue(out chestId))
+                {
+                    Plugin.Log.LogWarning($"No chest id available for spawned chest.");
+                    return null;
+                }
             }
-            else
-            {
-                Plugin.Log.LogWarning($"No chest id available for spawned chest.");
-                return null;
-            }
+
+            chests.TryAdd(chestId, chestObject);
+            return chestId;
         }
 
         public Object? GetChest(uint chestId)
@@ -64,11 +105,39 @@ namespace OmniBonk.Services
             chestTransforms.TryRemove(chestId, out _);
         }
 
+        public bool MarkChestProcessed(uint chestId)
+        {
+            return processedChestIds.TryAdd(chestId, 0);
+        }
+
+        public bool IsChestProcessed(uint chestId)
+        {
+            return processedChestIds.ContainsKey(chestId);
+        }
+
         public KeyValuePair<uint, Object> GetChestByReference(OpenChest instance)
         {
+            if (instance == null)
+            {
+                return new KeyValuePair<uint, Object>(0, null);
+            }
+
+            var targetGameObject = instance.gameObject;
+            if (targetGameObject == null)
+            {
+                return new KeyValuePair<uint, Object>(0, null);
+            }
+
+            // Instance id, not `.Pointer`: unity-libs UnityEngine.Object does not derive from Il2CppObjectBase.
+            var targetId = targetGameObject.GetInstanceID();
+            if (targetId == 0)
+            {
+                return new KeyValuePair<uint, Object>(0, null);
+            }
+
             foreach (var kvp in chests)
             {
-                if (kvp.Value == instance.gameObject)
+                if (kvp.Value != null && kvp.Value.GetInstanceID() == targetId)
                 {
                     return kvp;
                 }
@@ -104,9 +173,13 @@ namespace OmniBonk.Services
         public void ResetForNextLevel()
         {
             nextChestId = 0;
-            nextIds.Clear();
+            lock (nextIdsLock)
+            {
+                nextIds.Clear();
+            }
             chests.Clear();
             chestTransforms.Clear();
+            processedChestIds.Clear();
         }
     }
 }

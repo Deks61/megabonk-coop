@@ -24,16 +24,43 @@ namespace OmniBonk.Patches
             return true;
         }
 
-        [HarmonyPostfix]
+        [HarmonyPrefix]
         [HarmonyPatch(nameof(OpenChest.OnTriggerStay))]
-        public static void OnTriggerStay_Postfix(Collider other, OpenChest __instance)
+        public static void OnTriggerStay_Prefix(Collider other, OpenChest __instance, out bool __state)
         {
+            __state = false;
             if (!synchronizationService.HasNetplaySessionStarted() || Scripts.CameraSwitcher.IsLocalPlayerDeadOrSpectating())
             {
                 return;
             }
 
-            if (__instance.readyForPickupTime <= MyTime.time && !__instance.pickedup && other == GameManager.Instance.player.GetComponent<Collider>()) //Only send if ready and local player
+            if (__instance == null || other == null)
+            {
+                return;
+            }
+
+            // Instance id, not `.Pointer`: unity-libs Collider does not derive from Il2CppObjectBase.
+            var playerCollider = GameManager.Instance?.player?.GetComponent<Collider>();
+            if (playerCollider == null)
+            {
+                return;
+            }
+
+            var otherId = other.GetInstanceID();
+            var playerColliderId = playerCollider.GetInstanceID();
+            if (otherId == 0 || otherId != playerColliderId)
+            {
+                return;
+            }
+
+            __state = !__instance.pickedup && __instance.readyForPickupTime <= MyTime.time;
+        }
+
+        [HarmonyPostfix]
+        [HarmonyPatch(nameof(OpenChest.OnTriggerStay))]
+        public static void OnTriggerStay_Postfix(OpenChest __instance, bool __state)
+        {
+            if (__state && __instance != null && __instance.pickedup)
             {
                 synchronizationService.OnChestOpened(__instance);
             }

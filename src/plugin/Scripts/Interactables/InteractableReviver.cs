@@ -2,6 +2,7 @@ using Assets.Scripts.Actors;
 using Assets.Scripts.Actors.Enemies;
 using Assets.Scripts.Managers;
 using Il2CppInterop.Runtime;
+using Il2CppInterop.Runtime.Attributes;
 using OmniBonk.Helpers;
 using OmniBonk.Services;
 using Microsoft.Extensions.DependencyInjection;
@@ -155,6 +156,34 @@ namespace OmniBonk.Scripts.Interactables
             }
 
             spawned = null;
+        }
+
+        [HideFromIl2Cpp]
+        public void CleanupForBuyback()
+        {
+            try
+            {
+                if (enemyDiedDelegate != null)
+                {
+                    Enemy.A_EnemyDied -= enemyDiedDelegate;
+                    enemyDiedDelegate = null;
+                }
+            }
+            catch
+            {
+                enemyDiedDelegate = null;
+            }
+
+            if (spawned != null)
+            {
+                var ghost = spawned;
+                spawned = null;
+                enemyManagerService?.RemoveReviverEnemy_Name(ghost);
+                if (ghost.gameObject != null)
+                {
+                    GameObject.Destroy(ghost.gameObject);
+                }
+            }
         }
 
         public override bool Interact()

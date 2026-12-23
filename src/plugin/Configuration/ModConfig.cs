@@ -1,5 +1,4 @@
 using BepInEx.Configuration;
-using OmniBonk.Common.Saves;
 using UnityEngine;
 
 namespace OmniBonk.Configuration
@@ -26,6 +25,8 @@ namespace OmniBonk.Configuration
         public static ConfigEntry<float> GhostFlySpeed { get; private set; }
         public static ConfigEntry<float> GhostFastMultiplier { get; private set; }
         public static ConfigEntry<string> TeamPauseKey { get; private set; }
+        public static ConfigEntry<string> BuybackKey { get; private set; }
+        public static ConfigEntry<float> BuybackCostMultiplier { get; private set; }
         public static ConfigEntry<int> StasisTimeoutSeconds { get; private set; }
         public static ConfigEntry<bool> EnableDiscordRichPresence { get; private set; }
         public static ConfigEntry<string> DiscordApplicationId { get; private set; }
@@ -67,7 +68,6 @@ namespace OmniBonk.Configuration
         public static ConfigEntry<bool> ShuffleCustomMusic { get; private set; }
         public static ConfigEntry<string> PreviousTrackKey { get; private set; }
         public static ConfigEntry<string> NextTrackKey { get; private set; }
-        public static ConfigEntry<int> ActiveSaveSlot { get; private set; }
 
         public static void Initialize(ConfigFile config)
         {
@@ -407,6 +407,21 @@ namespace OmniBonk.Configuration
                 "F9",
                 "Key to toggle synchronized Team Pause for all players (Unity KeyCode name, e.g. F9)."
             );
+            BuybackKey = config.Bind(
+                "Gameplay",
+                "BuybackKey",
+                "B",
+                "Клавиша для платного выкупа после смерти во время наблюдения (Unity KeyCode, например B). / Key to buy back while dead and spectating (Unity KeyCode name, e.g. B)."
+            );
+            BuybackCostMultiplier = config.Bind(
+                "Gameplay",
+                "BuybackCostMultiplier",
+                1.0f,
+                new ConfigDescription(
+                    "Множитель стоимости выкупа после смерти (0.1–5.0). / Buyback cost multiplier after death (0.1–5.0).",
+                    new AcceptableValueRange<float>(0.1f, 5.0f)
+                )
+            );
             StasisTimeoutSeconds = config.Bind(
                 "Gameplay",
                 "StasisTimeoutSeconds",
@@ -500,15 +515,6 @@ namespace OmniBonk.Configuration
                 "NextTrackKey",
                 "F8",
                 "Hotkey to switch to the next music track during a run (Unity KeyCode name, e.g. F8)."
-            );
-            ActiveSaveSlot = config.Bind(
-                "SaveSlots",
-                "ActiveSaveSlot",
-                SaveSlotPaths.MinSlot,
-                new ConfigDescription(
-                    "Активный слот сохранений (1 = основной сейв в CloudDir, 2-5 = изолированные слоты вне Steam Cloud).",
-                    new AcceptableValueRange<int>(SaveSlotPaths.MinSlot, SaveSlotPaths.MaxSlot)
-                )
             );
         }
 

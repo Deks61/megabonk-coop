@@ -17,44 +17,28 @@ namespace OmniBonk.Patches.Unity
 
         [HarmonyPrefix]
         [HarmonyPatch(nameof(UnityEngine.Object.Instantiate), [typeof(UnityEngine.Object), typeof(UnityEngine.Vector3), typeof(UnityEngine.Quaternion)])]
-        public static bool Instantiate_Postfix(UnityEngine.Object original, Vector3 position, Quaternion rotation)
-        {
-            if ((EffectManager.Instance != null && EffectManager.Instance.openChestNormal == original) || original.name.Contains("OpenChest"))
-            {
-                if (!synchronizationService.HasNetplaySessionStarted())
-                {
-                    return true;
-                }
-
-                var isServer = synchronizationService.IsServerMode();
-                if (isServer.HasValue && isServer.Value)
-                {
-                    return true;
-                }
-
-                return Plugin.CAN_SPAWN_CHESTS;
-            }
-
-            return true;
-        }
-
-
-        [HarmonyPrefix]
-        [HarmonyPatch(nameof(UnityEngine.Object.Instantiate), [typeof(UnityEngine.Object), typeof(UnityEngine.Vector3), typeof(UnityEngine.Quaternion)])]
         public static bool Instantiate_Prefix(UnityEngine.Object original, Vector3 position, Quaternion rotation)
         {
-            if (!synchronizationService.HasNetplaySessionInitialized())
+            if (original == null || !synchronizationService.HasNetplaySessionInitialized())
             {
                 return true;
             }
 
             var isServer = synchronizationService.IsServerMode() ?? false;
-            if (!isServer)
+            if (isServer)
             {
-                if (original.name.Contains("BossSpawner"))
-                {
-                    return false; // the host's spawn message creates it
-                }
+                return true;
+            }
+
+            var originalName = original.name ?? string.Empty;
+            if (originalName.Contains("BossSpawner"))
+            {
+                return false; // the host's spawn message creates it
+            }
+
+            if ((EffectManager.Instance != null && EffectManager.Instance.openChestNormal != null && EffectManager.Instance.openChestNormal == original) || originalName.Contains("OpenChest"))
+            {
+                return Plugin.CAN_SPAWN_CHESTS;
             }
 
             return true;
@@ -72,12 +56,24 @@ namespace OmniBonk.Patches.Unity
             var isServer = synchronizationService.IsServerMode() ?? false;
             if (isServer)
             {
-                HandleQuestObjectsSpawned(original, __result);
+                if (original != null)
+                {
+                    HandleQuestObjectsSpawned(original, __result);
+                }
                 HandleBossSpawnerOnProceduralMap(__result);
-                HandleDesertGraves(original, __result);
+                if (original != null)
+                {
+                    HandleDesertGraves(original, __result);
+                }
             }
 
-            if (original.name.Contains("OpenChest") || (EffectManager.Instance != null && EffectManager.Instance.openChestNormal == original))
+            if (original == null)
+            {
+                return;
+            }
+
+            var originalName = original.name ?? string.Empty;
+            if (originalName.Contains("OpenChest") || (EffectManager.Instance != null && EffectManager.Instance.openChestNormal != null && EffectManager.Instance.openChestNormal == original))
             {
                 if (__result == null)
                 {

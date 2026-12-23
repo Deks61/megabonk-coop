@@ -1,5 +1,4 @@
 ﻿using HarmonyLib;
-using OmniBonk.Common;
 using OmniBonk.Configuration;
 using OmniBonk.Scripts.Button;
 using OmniBonk.Scripts.Modal;
@@ -15,10 +14,8 @@ namespace OmniBonk.Patches
         private static readonly ISynchronizationService synchronizationService = Plugin.Services.GetRequiredService<ISynchronizationService>();
         private static readonly IPlayerManagerService playerManagerService = Plugin.Services.GetRequiredService<IPlayerManagerService>();
         private static readonly IChangelogService changelogService = Plugin.Services.GetRequiredService<IChangelogService>();
-        private static readonly ISaveSlotService saveSlotService = Plugin.Services.GetRequiredService<ISaveSlotService>();
 
         private static bool hasCheckedChangelog = false;
-        private static CustomButton saveSlotsButton;
 
         [HarmonyPostfix]
         [HarmonyPatch(nameof(MainMenu.Start))]
@@ -37,35 +34,56 @@ namespace OmniBonk.Patches
                 button.onClick = new();
             }
 
+            var localize = go.GetComponentInChildren<UnityEngine.Localization.Components.LocalizeStringEvent>();
+            if (localize != null)
+            {
+                UnityEngine.Object.DestroyImmediate(localize);
+            }
+
             var customButton = go.AddComponent<PlayTogetherButton>();
             style.ApplyTo(customButton);
             customButton.SetMainMenu(__instance);
 
-            var textWrapper = go.GetComponent<ButtonTextWrapper>();
-            textWrapper.t_text.text = OmniBonk.Helpers.ModVersionLabel.Name;
-
-            var version = new UnityEngine.GameObject("VersionText");
-            version.transform.SetParent(textWrapper.t_text.transform);
-            version.transform.localPosition = new UnityEngine.Vector3(0, -35, 0);
-            version.transform.localScale = UnityEngine.Vector3.one;
-
-            var tmpText = textWrapper.t_text;
-            var versionTmp = version.AddComponent<TMPro.TextMeshProUGUI>();
-            versionTmp.font = tmpText.font;
-            versionTmp.fontSize = tmpText.fontSize * 0.45f;
-            versionTmp.alignment = tmpText.alignment;
-            versionTmp.color = tmpText.color;
-
-
             var menuColumn = playBtn.transform.parent;
-            saveSlotsButton = CreateSaveSlotsButton(playBtn, menuColumn);
-            AddSpacerAbove(menuColumn, go.transform, playBtn.transform);
-            go.transform.SetParent(menuColumn);
+            go.transform.SetParent(menuColumn, false);
+            go.transform.localScale = playBtn.transform.localScale;
+            go.transform.SetSiblingIndex(playBtn.transform.GetSiblingIndex() + 1);
+
+            var textWrapper = go.GetComponent<ButtonTextWrapper>();
+            RefreshPlayTogetherButtonLabel(textWrapper);
+
+            if (textWrapper != null && textWrapper.t_text != null)
+            {
+                var version = new UnityEngine.GameObject("VersionText");
+                var versionRect = version.AddComponent<UnityEngine.RectTransform>();
+                var versionParent = textWrapper.rect != null ? textWrapper.rect.transform : go.transform;
+                version.transform.SetParent(versionParent, false);
+                versionRect.anchorMin = new UnityEngine.Vector2(0f, 0f);
+                versionRect.anchorMax = new UnityEngine.Vector2(1f, 0f);
+                versionRect.pivot = new UnityEngine.Vector2(0.5f, 0f);
+                versionRect.anchoredPosition = new UnityEngine.Vector2(0f, 2f);
+                versionRect.sizeDelta = new UnityEngine.Vector2(0f, 18f);
+                versionRect.localScale = UnityEngine.Vector3.one;
+
+                var tmpText = textWrapper.t_text;
+                var versionTmp = version.AddComponent<TMPro.TextMeshProUGUI>();
+                versionTmp.font = tmpText.font;
+                versionTmp.fontSharedMaterial = tmpText.fontSharedMaterial;
+                versionTmp.fontSize = tmpText.fontSize * 0.36f;
+                versionTmp.alignment = TMPro.TextAlignmentOptions.Bottom;
+                versionTmp.enableWordWrapping = false;
+                versionTmp.color = tmpText.color;
+                versionTmp.raycastTarget = false;
+            }
+
+            var menuColumnRect = menuColumn != null ? menuColumn.GetComponent<UnityEngine.RectTransform>() : null;
+            if (menuColumnRect != null)
+            {
+                UnityEngine.UI.LayoutRebuilder.ForceRebuildLayoutImmediate(menuColumnRect);
+            }
 
             Plugin.Instance.PlayTogetherButton = customButton;
             Plugin.Instance.SetMainMenu(__instance);
-            saveSlotService.NotifyMainMenuStarted();
-            RefreshSaveSlotsButtonLabel();
 
             if (!hasCheckedChangelog)
             {
@@ -89,31 +107,31 @@ namespace OmniBonk.Patches
             }
         }
 
-        /// <summary><c>SetParent</c> keeps world scale, so the clone is ~1.5x its rect (kept on purpose); the spacer absorbs the overhang.</summary>
-        private static void AddSpacerAbove(UnityEngine.Transform menuColumn, UnityEngine.Transform button, UnityEngine.Transform reference)
+        private static void RefreshPlayTogetherButtonLabel(ButtonTextWrapper textWrapper)
         {
-            var columnScale = menuColumn.lossyScale.y;
-            var scaleRatio = columnScale > 0f ? button.lossyScale.y / columnScale / reference.localScale.y : 1f;
-
-            var rect = button.GetComponent<UnityEngine.RectTransform>();
-            var height = rect != null ? rect.rect.height : 0f;
-            var pivotFromTop = rect != null ? 1f - rect.pivot.y : 0.5f;
-            var overhang = (scaleRatio - 1f) * height * pivotFromTop;
-
-            if (overhang <= 0.5f)
+            if (textWrapper == null || textWrapper.t_text == null)
             {
                 return;
             }
 
-            var spacer = new UnityEngine.GameObject("OmniBonkSpacer");
-            var spacerRect = spacer.AddComponent<UnityEngine.RectTransform>();
-            spacer.transform.SetParent(menuColumn, false);
-            spacerRect.sizeDelta = new UnityEngine.Vector2(0f, overhang);
+            textWrapper.offsetLeftX = 0f;
+            textWrapper.yOffsetRatio = 0f;
+            textWrapper.t_text.alignment = TMPro.TextAlignmentOptions.Center;
+            textWrapper.t_text.enableWordWrapping = false;
+            textWrapper.t_text.text = OmniBonk.Helpers.ModVersionLabel.Name;
 
-            var element = spacer.AddComponent<UnityEngine.UI.LayoutElement>();
-            element.minHeight = overhang;
-            element.preferredHeight = overhang;
-            element.flexibleHeight = 0f;
+            var textRect = textWrapper.t_text.rectTransform;
+            if (textRect != null)
+            {
+                var preferred = textWrapper.t_text.GetPreferredValues(textWrapper.t_text.text);
+                if (preferred.x > 0f && preferred.y > 0f)
+                {
+                    textRect.sizeDelta = new UnityEngine.Vector2(preferred.x, preferred.y);
+                }
+            }
+
+            textWrapper.t_text.ForceMeshUpdate(false, false);
+            textWrapper.Refresh();
         }
 
         private static void ShowChangelogModal()
@@ -181,85 +199,6 @@ namespace OmniBonk.Patches
             return true;
         }
 
-        internal static void RefreshSaveSlotsButtonLabel()
-        {
-            if (saveSlotsButton == null)
-            {
-                return;
-            }
-
-            var textWrapper = saveSlotsButton.GetComponent<ButtonTextWrapper>();
-            if (textWrapper == null || textWrapper.t_text == null)
-            {
-                return;
-            }
-
-            OmniBonk.Helpers.UiFontHelper.ApplyGameFont(textWrapper.t_text);
-            textWrapper.t_text.text = GetSaveSlotsButtonLabel();
-            textWrapper.Refresh();
-        }
-
-        private static string GetSaveSlotsButtonLabel()
-        {
-            var activeSlot = saveSlotService != null ? saveSlotService.ActiveSlot : OmniBonk.Common.Saves.SaveSlotPaths.MinSlot;
-            return $"Сейвы (Слот {activeSlot})";
-        }
-
-        private static CustomButton CreateSaveSlotsButton(MyButton playBtn, UnityEngine.Transform menuColumn)
-        {
-            var saveGo = UnityEngine.Object.Instantiate(playBtn.gameObject);
-            saveGo.name = "OmniBonkSaveSlotsButton";
-
-            var style = OmniBonk.Helpers.ButtonStyle.CaptureAndRemove(saveGo);
-
-            var unityButton = saveGo.GetComponentInChildren<UnityEngine.UI.Button>();
-            if (unityButton != null)
-            {
-                unityButton.onClick.RemoveAllListeners();
-                for (var i = unityButton.onClick.GetPersistentEventCount() - 1; i >= 0; i--)
-                {
-                    unityButton.onClick.SetPersistentListenerState(i, UnityEngine.Events.UnityEventCallState.Off);
-                }
-            }
-
-            var localize = saveGo.GetComponentInChildren<UnityEngine.Localization.Components.LocalizeStringEvent>();
-            if (localize != null)
-            {
-                UnityEngine.Object.DestroyImmediate(localize);
-            }
-
-            var button = saveGo.AddComponent<CustomButton>();
-            style.ApplyTo(button);
-            button.SetOnClickAction(OnSaveSlotsButtonClicked);
-
-            var textWrapper = saveGo.GetComponent<ButtonTextWrapper>();
-            if (textWrapper != null && textWrapper.t_text != null)
-            {
-                OmniBonk.Helpers.UiFontHelper.ApplyGameFont(textWrapper.t_text);
-                textWrapper.t_text.text = GetSaveSlotsButtonLabel();
-                textWrapper.t_text.fontSize = textWrapper.t_text.fontSize * 0.72f;
-                textWrapper.t_text.enableWordWrapping = false;
-                textWrapper.paddingY = 6;
-                textWrapper.t_text.ForceMeshUpdate(false, false);
-                textWrapper.Refresh();
-            }
-
-            saveGo.transform.SetParent(menuColumn, false);
-            saveGo.transform.localScale = playBtn.transform.localScale;
-            button.SetInteractable(true);
-            return button;
-        }
-
-        private static void OnSaveSlotsButtonClicked()
-        {
-            if (!saveSlotService.CanSwitchSlots())
-            {
-                return;
-            }
-
-            SaveSlotsPanel.Show();
-        }
-
         /// <summary>Restores the button text, which otherwise disappears.</summary>
         [HarmonyPostfix]
         [HarmonyPatch(nameof(MainMenu.GoToMenu))]
@@ -268,10 +207,8 @@ namespace OmniBonk.Patches
             if (Plugin.Instance.PlayTogetherButton != null)
             {
                 var textWrapper = Plugin.Instance.PlayTogetherButton.GetComponent<ButtonTextWrapper>();
-                textWrapper.t_text.text = OmniBonk.Helpers.ModVersionLabel.Name;
+                RefreshPlayTogetherButtonLabel(textWrapper);
             }
-
-            RefreshSaveSlotsButtonLabel();
         }
     }
 }

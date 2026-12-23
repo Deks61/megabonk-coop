@@ -103,10 +103,12 @@ namespace OmniBonk.Scripts
 
         private GameObject deathMessageUI;
         private GameObject spectatorInfoUI;
+        private GameObject buybackInfoUI;
         private GameObject crosshairUI;
         private TextMeshProUGUI deathMessageText;
         private TextMeshProUGUI spectatorNameText;
         private TextMeshProUGUI spectatorHintText;
+        private TextMeshProUGUI buybackInfoText;
 
         public bool IsSpectating => isSpectating;
         public static bool IsLocalSpectating => Plugin.Instance?.CameraSwitcher?.isSpectating ?? false;
@@ -121,6 +123,8 @@ namespace OmniBonk.Scripts
 
         private bool wasLeftClickPressed = false;
         private bool wasRightClickPressed = false;
+        private bool wasBuybackKeyHeld = false;
+        private float nextBuybackRefreshTime = 0f;
 
         private void Awake()
         {
@@ -197,6 +201,25 @@ namespace OmniBonk.Scripts
 
             spectatorInfoUI.SetActive(false);
 
+            buybackInfoUI = new GameObject("BuybackInfo");
+            buybackInfoUI.transform.SetParent(canvasParent, false);
+
+            var buybackRect = buybackInfoUI.AddComponent<RectTransform>();
+            buybackRect.anchorMin = new Vector2(0.5f, 0f);
+            buybackRect.anchorMax = new Vector2(0.5f, 0f);
+            buybackRect.pivot = new Vector2(0.5f, 0f);
+            buybackRect.anchoredPosition = new Vector2(0f, 130f);
+            buybackRect.sizeDelta = new Vector2(1150f, 44f);
+
+            buybackInfoText = buybackInfoUI.AddComponent<TextMeshProUGUI>();
+            UiFontHelper.ApplyGameFont(buybackInfoText);
+            buybackInfoText.fontSize = 26f;
+            buybackInfoText.fontStyle = FontStyles.Bold;
+            buybackInfoText.color = Color.white;
+            buybackInfoText.alignment = TextAlignmentOptions.Center;
+            buybackInfoText.raycastTarget = false;
+            buybackInfoUI.SetActive(false);
+
             crosshairUI = new GameObject("SpectatorCrosshair");
             crosshairUI.transform.SetParent(canvasParent, false);
 
@@ -230,6 +253,11 @@ namespace OmniBonk.Scripts
             {
                 deathMessageUI.SetActive(true);
                 spectatorInfoUI.SetActive(true);
+                if (buybackInfoUI != null)
+                {
+                    buybackInfoUI.SetActive(true);
+                    UpdateBuybackDisplay();
+                }
                 if (crosshairUI != null)
                 {
                     crosshairUI.SetActive(!IsSpectatorInputBlocked(allowWhenDead: true));
@@ -266,6 +294,10 @@ namespace OmniBonk.Scripts
             {
                 deathMessageUI.SetActive(false);
                 spectatorInfoUI.SetActive(false);
+                if (buybackInfoUI != null)
+                {
+                    buybackInfoUI.SetActive(false);
+                }
                 if (crosshairUI != null)
                 {
                     crosshairUI.SetActive(false);
@@ -798,6 +830,8 @@ namespace OmniBonk.Scripts
             lastPlayerRotation = Vector3.zero;
             wasLeftClickPressed = false;
             wasRightClickPressed = false;
+            wasBuybackKeyHeld = false;
+            nextBuybackRefreshTime = 0f;
 
             var hadSavedCamera = originalCameraState != null;
             RestoreOriginalCamera();
@@ -879,15 +913,20 @@ namespace OmniBonk.Scripts
             currentZ = cameraDistance;
             wasLeftClickPressed = false;
             wasRightClickPressed = false;
+            wasBuybackKeyHeld = false;
+            nextBuybackRefreshTime = 0f;
             deathMessageText = null;
             spectatorNameText = null;
             spectatorHintText = null;
+            buybackInfoText = null;
             isUIInitialized = false;
             if (deathMessageUI != null) Destroy(deathMessageUI);
             if (spectatorInfoUI != null) Destroy(spectatorInfoUI);
+            if (buybackInfoUI != null) Destroy(buybackInfoUI);
             if (crosshairUI != null) Destroy(crosshairUI);
             deathMessageUI = null;
             spectatorInfoUI = null;
+            buybackInfoUI = null;
             crosshairUI = null;
         }
 
@@ -986,6 +1025,64 @@ namespace OmniBonk.Scripts
             return Mathf.Max(ghostDeathOriginY - 25f, -50f);
         }
 
+        [HideFromIl2Cpp]
+        private void UpdateBuybackDisplay()
+        {
+            if (buybackInfoUI == null || buybackInfoText == null || synchronizationService == null)
+            {
+                return;
+            }
+
+            var info = synchronizationService.GetLocalBuybackInfo();
+            var key = ModConfig.ParseKeyCode(ModConfig.BuybackKey, KeyCode.B);
+
+            if (!info.HasLivingAlly)
+            {
+                buybackInfoText.text = "Выкуп недоступен (нет живых союзников)";
+                buybackInfoText.color = new Color(0.75f, 0.75f, 0.75f, 0.85f);
+            }
+            else if (info.IsPending)
+            {
+                buybackInfoText.text = $"Выкуп... ({info.Cost} золота)";
+                buybackInfoText.color = new Color(1f, 0.85f, 0.35f, 0.95f);
+            }
+            else if (info.CanBuyback)
+            {
+                buybackInfoText.text = $"[{key}] Выкупиться за {info.Cost} золота (у вас: {info.CurrentGold})";
+                buybackInfoText.color = new Color(0.45f, 1f, 0.55f, 1f);
+            }
+            else
+            {
+                int missing = Mathf.Max(0, info.Cost - info.CurrentGold);
+                buybackInfoText.text = $"Выкуп: {info.Cost} золота (не хватает {missing})";
+                buybackInfoText.color = new Color(0.95f, 0.5f, 0.35f, 0.9f);
+            }
+        }
+
+        [HideFromIl2Cpp]
+        private void PollBuybackInput()
+        {
+            if (Time.unscaledTime >= nextBuybackRefreshTime)
+            {
+                nextBuybackRefreshTime = Time.unscaledTime + 0.25f;
+                UpdateBuybackDisplay();
+            }
+
+            var buybackKey = ModConfig.ParseKeyCode(ModConfig.BuybackKey, KeyCode.B);
+            bool isBuybackKeyHeld = buybackKey != KeyCode.None && IsKeyHeld(buybackKey);
+
+            if (isBuybackKeyHeld && !wasBuybackKeyHeld && !Patches.CustomMusicPatchState.IsTypingInTextInput())
+            {
+                if (synchronizationService != null && synchronizationService.TryRequestLocalBuyback())
+                {
+                    nextBuybackRefreshTime = Time.unscaledTime + 0.25f;
+                    UpdateBuybackDisplay();
+                }
+            }
+
+            wasBuybackKeyHeld = isBuybackKeyHeld;
+        }
+
         public void Update()
         {
             if (!isSpectating) return;
@@ -997,12 +1094,15 @@ namespace OmniBonk.Scripts
                 lastDirectMouseFrame = -1;
                 wasLeftClickPressed = false;
                 wasRightClickPressed = false;
+                wasBuybackKeyHeld = false;
                 if (crosshairUI != null && crosshairUI.activeSelf)
                 {
                     crosshairUI.SetActive(false);
                 }
                 return;
             }
+
+            PollBuybackInput();
 
             if (lastCameraInputFrame != Time.frameCount)
             {

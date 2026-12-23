@@ -67,7 +67,7 @@ namespace OmniBonk.Scripts.Modal
             "[Локально] Разрешает сохранять ваш прогресс, статистику и настройки в коопе. При ВЫКЛ кооп-забеги не меняют ваш сейв (таблицы лидеров Steam всегда отключены в коопе).";
         private const string HintSharedExpKey = "sharedExp";
         private const string HintSharedExp =
-            "[Хост] Полученный опыт (XP) делится между всеми игроками. Прокачки, золото, сундуки, Торговец и Микроволновка остаются индивидуальными и без паузы.";
+            "[Хост] Делит между живыми игроками опыт (XP), бесплатные/босс-сундуки и алтари/обелиски (включая Моаи и Баланса). Золото и платные сундуки остаются индивидуальными.";
         private const string HintProjectileCapKey = "projectileCap";
         private const string HintProjectileCap =
             "[Хост] Снимает ванильное ограничение в 80 снарядов за один залп оружия. Может снизить FPS на поздних стадиях.";
@@ -690,6 +690,12 @@ namespace OmniBonk.Scripts.Modal
             // Last: the registry is a snapshot, so hidden buttons would stay focusable.
             lobbyWindow?.FindAllButtonsInWindow();
 
+            var buttonContainerRect = buttonContainer?.GetComponent<RectTransform>();
+            if (buttonContainerRect != null)
+            {
+                LayoutRebuilder.ForceRebuildLayoutImmediate(buttonContainerRect);
+            }
+
             WarnIfButtonColumnOverflows();
 
             var mismatch = lobbyViewService.ConsumeLastVersionMismatch();
@@ -752,6 +758,12 @@ namespace OmniBonk.Scripts.Modal
             SetButtonLabel(endlessToggleButton, ModConfig.EndlessRun.Value ? "Бесконечный режим: ВКЛ" : "Бесконечный режим: ВЫКЛ");
 
             lobbyWindow?.FindAllButtonsInWindow();
+
+            var buttonContainerRect = buttonContainer?.GetComponent<RectTransform>();
+            if (buttonContainerRect != null)
+            {
+                LayoutRebuilder.ForceRebuildLayoutImmediate(buttonContainerRect);
+            }
 
             WarnIfButtonColumnOverflows();
         }
@@ -1138,6 +1150,7 @@ namespace OmniBonk.Scripts.Modal
                 return;
             }
 
+            rect.localScale = Vector3.one;
             rect.anchorMin = new Vector2(0.5f, 0f);
             rect.anchorMax = new Vector2(0.5f, 0f);
             rect.pivot = new Vector2(0.5f, 0f);
@@ -1474,6 +1487,16 @@ namespace OmniBonk.Scripts.Modal
             buttonObj.name = name;
             buttonObj.transform.SetParent(parent ?? buttonContainer, false);
 
+            var rect = buttonObj.GetComponent<RectTransform>();
+            if (rect != null)
+            {
+                rect.localScale = Vector3.one;
+                rect.anchorMin = new Vector2(0.5f, 0.5f);
+                rect.anchorMax = new Vector2(0.5f, 0.5f);
+                rect.pivot = new Vector2(0.5f, 0.5f);
+                rect.anchoredPosition = Vector2.zero;
+            }
+
             var unityButton = buttonObj.GetComponentInChildren<UnityEngine.UI.Button>();
             if (unityButton != null)
             {
@@ -1492,6 +1515,17 @@ namespace OmniBonk.Scripts.Modal
             {
                 Plugin.Log.LogWarning($"[lobby] Cloned button '{label}' had no MyButtonNormal to replace.");
                 return null;
+            }
+
+            var wrapper = buttonObj.GetComponent<ButtonTextWrapper>();
+            if (wrapper != null)
+            {
+                wrapper.offsetLeftX = 0f;
+                wrapper.yOffsetRatio = 0f;
+                if (wrapper.t_text != null)
+                {
+                    wrapper.t_text.alignment = TextAlignmentOptions.Center;
+                }
             }
 
             button.SetOnClickAction(onClick);
@@ -1551,6 +1585,10 @@ namespace OmniBonk.Scripts.Modal
 
             // Before measuring: GetPreferredValues uses the current font size.
             wrapper.t_text.fontSize = ButtonLabelFontSize;
+            wrapper.t_text.alignment = TextAlignmentOptions.Center;
+            wrapper.t_text.enableWordWrapping = false;
+            wrapper.offsetLeftX = 0f;
+            wrapper.yOffsetRatio = 0f;
             wrapper.paddingY = ButtonLabelPaddingY;
 
             var preferred = wrapper.t_text.GetPreferredValues(label);
@@ -1587,35 +1625,81 @@ namespace OmniBonk.Scripts.Modal
                 return maxWidth;
             }
 
+            var width = maxWidth;
             var wrapper = button.gameObject.GetComponent<ButtonTextWrapper>();
             if (wrapper != null && wrapper.t_text != null)
             {
-                wrapper.t_text.fontSize = 24f;
+                var tmp = wrapper.t_text;
+                tmp.alignment = TextAlignmentOptions.Center;
+                tmp.enableWordWrapping = false;
+                tmp.enableAutoSizing = true;
+                tmp.fontSizeMin = 14f;
+                tmp.fontSizeMax = 22f;
+                tmp.fontSize = 22f;
+
+                wrapper.offsetLeftX = 0f;
+                wrapper.yOffsetRatio = 0f;
                 wrapper.paddingY = ButtonLabelPaddingY;
-                var preferred = wrapper.t_text.GetPreferredValues(wrapper.t_text.text);
-                var textWidth = Mathf.Min(preferred.x, maxWidth - 28f);
-                var textRect = wrapper.t_text.rectTransform;
-                if (textRect != null && textWidth > 0f)
+
+                var padX = Mathf.Max(0, wrapper.paddingX);
+                var padY = Mathf.Max(0, wrapper.paddingY);
+                var targetTextHeight = Mathf.Max(1f, height - padY * 2f);
+                var maxTextWidth = Mathf.Max(1f, maxWidth - padX * 2f);
+
+                var preferred = tmp.GetPreferredValues(tmp.text);
+                var desiredWidth = Mathf.Clamp(preferred.x + padX * 2f, 150f, maxWidth);
+                var textWidth = Mathf.Clamp(desiredWidth - padX * 2f, 1f, maxTextWidth);
+
+                var textRect = tmp.rectTransform;
+                if (textRect != null)
                 {
-                    textRect.sizeDelta = new Vector2(textWidth, ButtonLabelHeight);
+                    textRect.anchorMin = new Vector2(0.5f, 0.5f);
+                    textRect.anchorMax = new Vector2(0.5f, 0.5f);
+                    textRect.pivot = new Vector2(0.5f, 0.5f);
+                    textRect.anchoredPosition = Vector2.zero;
+                    textRect.sizeDelta = new Vector2(textWidth, targetTextHeight);
                 }
-                wrapper.t_text.ForceMeshUpdate(false, false);
+
+                tmp.ForceMeshUpdate(false, false);
                 if (textRect != null)
                 {
                     LayoutRebuilder.ForceRebuildLayoutImmediate(textRect);
                 }
                 wrapper.Refresh();
+
+                var rectAfterRefresh = button.GetComponent<RectTransform>();
+                if (rectAfterRefresh != null)
+                {
+                    var clampedWidth = Mathf.Clamp(rectAfterRefresh.sizeDelta.x, 150f, maxWidth);
+                    var diffX = clampedWidth - rectAfterRefresh.sizeDelta.x;
+                    var diffY = height - rectAfterRefresh.sizeDelta.y;
+                    if (textRect != null && (Mathf.Abs(diffX) > 0.5f || Mathf.Abs(diffY) > 0.5f))
+                    {
+                        textRect.sizeDelta = new Vector2(
+                            Mathf.Max(1f, textRect.sizeDelta.x + diffX),
+                            Mathf.Max(1f, textRect.sizeDelta.y + diffY));
+                        tmp.ForceMeshUpdate(false, false);
+                        LayoutRebuilder.ForceRebuildLayoutImmediate(textRect);
+                        wrapper.Refresh();
+                    }
+
+                    width = rectAfterRefresh.sizeDelta.x > 0f
+                        ? Mathf.Clamp(rectAfterRefresh.sizeDelta.x, 150f, maxWidth)
+                        : clampedWidth;
+                }
+                else
+                {
+                    width = desiredWidth;
+                }
             }
 
             var rect = button.GetComponent<RectTransform>();
             if (rect == null)
             {
-                return maxWidth;
+                return width;
             }
 
-            var width = Mathf.Clamp(rect.sizeDelta.x, 150f, maxWidth);
-            rect.sizeDelta = new Vector2(width, height);
-            return width;
+            return rect.sizeDelta.x > 0f ? rect.sizeDelta.x : width;
         }
 
         private static void PositionCopyButton(CustomButton button, float centerX, float width, float height)
@@ -1631,10 +1715,10 @@ namespace OmniBonk.Scripts.Modal
                 return;
             }
 
+            rect.localScale = Vector3.one;
             rect.anchorMin = new Vector2(0.5f, 0.5f);
             rect.anchorMax = new Vector2(0.5f, 0.5f);
             rect.pivot = new Vector2(0.5f, 0.5f);
-            rect.sizeDelta = new Vector2(width, height);
             rect.anchoredPosition = new Vector2(centerX, 0f);
         }
 

@@ -104,6 +104,7 @@ namespace OmniBonk.Common.Messages
     [MemoryPackUnion(97, typeof(PlayerProgressCheckpoint))]
     [MemoryPackUnion(98, typeof(PlayerEnteredStasis))]
     [MemoryPackUnion(99, typeof(PlayerRejoinedFromStasis))]
+    [MemoryPackUnion(100, typeof(BuybackRequest))]
     public partial interface IGameNetworkMessage
     {
 

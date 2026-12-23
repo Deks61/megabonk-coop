@@ -8,5 +8,7 @@ namespace OmniBonk.Common.Messages.GameNetworkMessages
     {
         public uint OwnerId { get; set; }
         public QuantizedVector3 Position { get; set; }
+        public bool IsBuyback { get; set; }
+        public int BuybackCost { get; set; }
     }
 }

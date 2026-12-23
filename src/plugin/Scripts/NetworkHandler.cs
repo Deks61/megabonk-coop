@@ -118,7 +118,13 @@ namespace OmniBonk.Scripts
             {
                 if (udpClientService == null || stateBroadcastService == null || synchronizationService == null) return;
 
-                if (hasFoundMatch != true || synchronizationService.IsLoadingNextLevel()) return;
+                if (hasFoundMatch != true || synchronizationService.IsLoadingNextLevel())
+                {
+                    Helpers.MultiplayerRerollBanner.Hide();
+                    return;
+                }
+
+                Helpers.MultiplayerRerollBanner.Tick();
 
                 udpClientService.Poll();
 
@@ -346,6 +352,9 @@ namespace OmniBonk.Scripts
             Helpers.RewardStealthHelper.ClearAllRemoteStealth();
             Patches.Projectiles.ProjectileBasePatches.ClearOpacityCache();
             Helpers.EncounterInputGrace.Reset();
+            Helpers.MultiplayerRerollBanner.Hide();
+            Patches.MapControllerPatches.AllowNextTeamRestart = false;
+            Patches.ResetRunUiPatches.Reset();
             Services.AllocationDiagnostics.Reset();
             Services.BandwidthDiagnostics.Reset();
             Services.EncounterPauseDiagnostics.Reset();

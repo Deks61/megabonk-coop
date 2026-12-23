@@ -98,6 +98,7 @@ namespace OmniBonk.Services
         private static event Action<PlayerProgressCheckpoint> PlayerProgressCheckpointEvents;
         private static event Action<PlayerEnteredStasis> PlayerEnteredStasisEvents;
         private static event Action<PlayerRejoinedFromStasis> PlayerRejoinedFromStasisEvents;
+        private static event Action<BuybackRequest> BuybackRequestEvents;
 
         public static void OnSpawnedObject(SpawnedObject spawnedObject)
         {
@@ -1260,6 +1261,19 @@ namespace OmniBonk.Services
             MainThreadDispatcher.Enqueue(() =>
             {
                 PlayerRejoinedFromStasisEvents?.Invoke(message);
+            });
+        }
+
+        public static void SubscribeBuybackRequestEvents(Action<BuybackRequest> action)
+        {
+            BuybackRequestEvents += action;
+        }
+
+        public static void OnBuybackRequest(BuybackRequest message)
+        {
+            MainThreadDispatcher.Enqueue(() =>
+            {
+                BuybackRequestEvents?.Invoke(message);
             });
         }
     }

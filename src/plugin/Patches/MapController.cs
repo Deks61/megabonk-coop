@@ -175,6 +175,8 @@ namespace OmniBonk.Patches
             }
         }
 
+        public static bool AllowNextTeamRestart { get; set; }
+
         [HarmonyPrefix]
         [HarmonyPatch(nameof(MapController.RestartRun))]
         public static bool RestartRun_Prefix()
@@ -182,6 +184,23 @@ namespace OmniBonk.Patches
             if (!synchronizationService.HasNetplaySessionInitialized())
             {
                 return true;
+            }
+
+            if (AllowNextTeamRestart)
+            {
+                AllowNextTeamRestart = false;
+                if (synchronizationService.IsServerMode() == true)
+                {
+                    synchronizationService.TriggerTeamQuickRestart();
+                }
+
+                return false;
+            }
+
+            if (synchronizationService.HasNetplaySessionStarted())
+            {
+                MultiplayerRerollBanner.Show();
+                return false;
             }
 
             if (synchronizationService.IsServerMode() == true)

@@ -190,7 +190,9 @@ public sealed class WireSerializationTests
             IsPaused = true,
             TriggeredById = 1u,
             TriggeredByName = "HostPlayer",
-            Reason = "TeamPause"
+            Reason = "TeamPause",
+            VotedConnectionIds = new[] { 1u, 2u },
+            RequiredVoters = 3
         };
 
         var decoded = RoundTripUnion(msg);
@@ -198,6 +200,78 @@ public sealed class WireSerializationTests
         Assert.Equal(1u, decoded.TriggeredById);
         Assert.Equal("HostPlayer", decoded.TriggeredByName);
         Assert.Equal("TeamPause", decoded.Reason);
+        Assert.Equal(new[] { 1u, 2u }, decoded.VotedConnectionIds);
+        Assert.Equal(3, decoded.RequiredVoters);
+    }
+
+    [Fact]
+    public void BuybackRequest_Tag100_RoundTrips()
+    {
+        var msg = new BuybackRequest
+        {
+            PlayerId = 42u,
+            Cost = 890,
+            Level = 15,
+            TotalItems = 13
+        };
+
+        var decoded = RoundTripUnion(msg);
+        Assert.Equal(42u, decoded.PlayerId);
+        Assert.Equal(890, decoded.Cost);
+        Assert.Equal(15, decoded.Level);
+        Assert.Equal(13, decoded.TotalItems);
+    }
+
+    [Fact]
+    public void PlayerRespawned_RoundTripsBuybackFields()
+    {
+        var normal = RoundTripUnion(new PlayerRespawned
+        {
+            OwnerId = 7u,
+            Position = new QuantizedVector3 { QuantizedX = 10, QuantizedY = 20, QuantizedZ = 30 }
+        });
+        Assert.False(normal.IsBuyback);
+        Assert.Equal(0, normal.BuybackCost);
+
+        var buyback = RoundTripUnion(new PlayerRespawned
+        {
+            OwnerId = 7u,
+            Position = new QuantizedVector3 { QuantizedX = -15, QuantizedY = 5, QuantizedZ = 25 },
+            IsBuyback = true,
+            BuybackCost = 1115
+        });
+        Assert.Equal(7u, buyback.OwnerId);
+        Assert.True(buyback.IsBuyback);
+        Assert.Equal(1115, buyback.BuybackCost);
+    }
+
+    [Fact]
+    public void SpawnedObject_RoundTripsIsGoldenShrine()
+    {
+        var nullFlag = RoundTripUnion(new SpawnedObject
+        {
+            Id = 1u,
+            PrefabName = "ChargeShrine",
+            SpecificData = new Specific { ShadyGuyRarity = 2, IsGoldenShrine = null }
+        });
+        Assert.Equal(2, nullFlag.SpecificData.ShadyGuyRarity);
+        Assert.Null(nullFlag.SpecificData.IsGoldenShrine);
+
+        var golden = RoundTripUnion(new SpawnedObject
+        {
+            Id = 2u,
+            PrefabName = "ChargeShrine",
+            SpecificData = new Specific { ShadyGuyRarity = 0, IsGoldenShrine = true }
+        });
+        Assert.True(golden.SpecificData.IsGoldenShrine);
+
+        var regular = RoundTripUnion(new SpawnedObject
+        {
+            Id = 3u,
+            PrefabName = "ChargeShrine",
+            SpecificData = new Specific { ShadyGuyRarity = 0, IsGoldenShrine = false }
+        });
+        Assert.False(regular.SpecificData.IsGoldenShrine);
     }
 
     [Fact]

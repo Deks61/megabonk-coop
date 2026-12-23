@@ -31,7 +31,9 @@ namespace OmniBonk.Services
             { ("OmniBonk", "FriendliesClientJoinSuccess"), "Кооп-лобби" },
             { ("OmniBonk", "FriendliesClientJoinSuccessDesc"), "{0} присоединился" },
             { ("OmniBonk", "VersionMismatch"), "Несовпадение версий" },
-            { ("OmniBonk", "VersionMismatch_Description"), "У игрока {0} другая версия мода. Для старта у всех должна быть одинаковая версия." }
+            { ("OmniBonk", "VersionMismatch_Description"), "У игрока {0} другая версия мода. Для старта у всех должна быть одинаковая версия." },
+            { ("OmniBonk", "BuybackToastTitle"), "Выкуп" },
+            { ("OmniBonk", "BuybackToastDesc"), "{0} выкупился за {1} золота!" }
         };
 
         private readonly Queue<IEnumerable<string>> NextLocalizedDescription = new();

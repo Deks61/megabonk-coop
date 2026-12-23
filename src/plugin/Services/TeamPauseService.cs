@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Assets.Scripts.Utility;
 using Microsoft.Extensions.DependencyInjection;
 using OmniBonk.Common.Messages;
@@ -20,10 +21,15 @@ namespace OmniBonk.Services
         bool IsAllowingPauseTransition { get; }
         uint PausedByConnectionId { get; }
         string PausedByName { get; }
+        int VotedCount { get; }
+        int RequiredVoters { get; }
+        bool HasLocalVoted { get; }
+        event Action OnStateChanged;
         void Tick();
         void RequestToggle();
         void RequestSetPaused(bool paused, string reason = "");
         void OnReceivedTeamPauseStateChanged(TeamPauseStateChanged message);
+        void OnParticipantsChanged();
         void SendCurrentStateToClient(uint connectionId);
         void Reset();
     }
@@ -53,6 +59,13 @@ namespace OmniBonk.Services
         public bool IsAllowingPauseTransition { get; private set; }
         public uint PausedByConnectionId => state.PausedByConnectionId;
         public string PausedByName => state.PausedByName;
+        public int VotedCount => state.VotedConnectionIds.Count;
+        public int RequiredVoters => state.RequiredVoters > 0
+            ? state.RequiredVoters
+            : CountActiveParticipants();
+        public bool HasLocalVoted => state.VotedConnectionIds.Count > 0
+            && state.HasVoted(playerManagerService.GetLocalConnectionId());
+        public event Action OnStateChanged;
 
         public void Tick()
         {
@@ -66,14 +79,19 @@ namespace OmniBonk.Services
                 return;
             }
 
-            if (state.IsTeamPaused)
+            if (state.IsTeamPaused && (!MyTime.paused || Time.timeScale > 0.001f))
             {
-                if (!MyTime.paused || Time.timeScale > 0.001f)
-                {
-                    ApplyLocalPauseState(playSfx: false);
-                }
+                ApplyLocalPauseState(playSfx: false);
+            }
 
+            if (state.IsTeamPaused || VotedCount > 0)
+            {
+                EnsureBannerCreated();
                 UpdateBannerVisuals();
+                if (bannerRoot != null && !bannerRoot.activeSelf)
+                {
+                    bannerRoot.SetActive(true);
+                }
             }
             else if (bannerRoot != null && bannerRoot.activeSelf)
             {
@@ -92,7 +110,7 @@ namespace OmniBonk.Services
 
         public void RequestToggle()
         {
-            RequestSetPaused(!state.IsTeamPaused, "toggle");
+            RequestSetPaused(!state.IsTeamPaused, "vote");
         }
 
         public void RequestSetPaused(bool paused, string reason = "")
@@ -106,13 +124,15 @@ namespace OmniBonk.Services
             var localId = playerManagerService.GetLocalConnectionId();
             var localPlayer = playerManagerService.GetLocalPlayer();
             var localName = string.IsNullOrWhiteSpace(localPlayer?.Name) ? $"Игрок {localId}" : localPlayer.Name;
+            var effectiveReason = string.IsNullOrWhiteSpace(reason) ? "vote" : reason;
 
             if (sync.IsServerMode() == true)
             {
-                var authoritative = state.ApplyHostToggle(localId, localName, paused);
-                authoritative.Reason = reason ?? string.Empty;
+                var activeIds = BuildActiveParticipantIds();
+                var authoritative = state.ApplyHostVote(localId, localName, activeIds);
                 udpClientService.SendToAllClients(authoritative, NetDelivery.ReliableOrdered);
                 ApplyLocalPauseState(playSfx: true);
+                OnStateChanged?.Invoke();
             }
             else
             {
@@ -121,7 +141,7 @@ namespace OmniBonk.Services
                     IsPaused = paused,
                     TriggeredById = localId,
                     TriggeredByName = localName,
-                    Reason = reason ?? string.Empty
+                    Reason = effectiveReason
                 };
                 udpClientService.SendToHost(request, NetDelivery.ReliableOrdered);
             }
@@ -145,30 +165,62 @@ namespace OmniBonk.Services
                 var requesterName = string.IsNullOrWhiteSpace(message.TriggeredByName)
                     ? (playerManagerService.GetPlayer(message.TriggeredById)?.Name ?? $"Игрок {message.TriggeredById}")
                     : message.TriggeredByName;
-                var authoritative = state.ApplyHostToggle(message.TriggeredById, requesterName, message.IsPaused);
-                authoritative.Reason = message.Reason ?? string.Empty;
+                var activeIds = BuildActiveParticipantIds();
+                var authoritative = state.ApplyHostVote(message.TriggeredById, requesterName, activeIds);
                 udpClientService.SendToAllClients(authoritative, NetDelivery.ReliableOrdered);
                 ApplyLocalPauseState(playSfx: true);
+                OnStateChanged?.Invoke();
                 return;
             }
 
             state.ApplyRemoteState(message);
             ApplyLocalPauseState(playSfx: true);
+            OnStateChanged?.Invoke();
         }
 
-        public void SendCurrentStateToClient(uint connectionId)
+        public void OnParticipantsChanged()
         {
-            if (!state.IsTeamPaused)
+            var sync = Plugin.Services?.GetService<ISynchronizationService>();
+            if (sync == null || !sync.HasNetplaySessionInitialized() || sync.IsServerMode() != true)
             {
                 return;
             }
 
+            var activeIds = BuildActiveParticipantIds();
+            var authoritative = state.ReconcileParticipants(activeIds);
+            if (authoritative == null)
+            {
+                return;
+            }
+
+            udpClientService.SendToAllClients(authoritative, NetDelivery.ReliableOrdered);
+            ApplyLocalPauseState(playSfx: true);
+            OnStateChanged?.Invoke();
+        }
+
+        public void SendCurrentStateToClient(uint connectionId)
+        {
+            if (!state.IsTeamPaused && VotedCount == 0)
+            {
+                return;
+            }
+
+            var votes = state.VotedConnectionIds;
+            var votedCopy = new uint[votes.Count];
+            var i = 0;
+            foreach (var id in votes)
+            {
+                votedCopy[i++] = id;
+            }
+
             var msg = new TeamPauseStateChanged
             {
-                IsPaused = true,
+                IsPaused = state.IsTeamPaused,
                 TriggeredById = state.PausedByConnectionId,
                 TriggeredByName = state.PausedByName,
-                Reason = "stasis_rejoin"
+                Reason = state.IsTeamPaused ? "stasis_rejoin" : "vote",
+                VotedConnectionIds = votedCopy,
+                RequiredVoters = state.RequiredVoters
             };
             udpClientService.SendToClient(connectionId, msg);
         }
@@ -203,6 +255,67 @@ namespace OmniBonk.Services
             {
                 bannerRoot.SetActive(false);
             }
+
+            OnStateChanged?.Invoke();
+        }
+
+        private List<uint> BuildActiveParticipantIds()
+        {
+            var stasis = Plugin.Services?.GetService<IPlayerStasisService>();
+            var ids = new List<uint>();
+            var players = playerManagerService.GetAllPlayers();
+            if (players == null)
+            {
+                return ids;
+            }
+
+            foreach (var p in players)
+            {
+                if (p == null)
+                {
+                    continue;
+                }
+
+                if (stasis != null && stasis.IsInStasis(p.ConnectionId))
+                {
+                    continue;
+                }
+
+                if (!ids.Contains(p.ConnectionId))
+                {
+                    ids.Add(p.ConnectionId);
+                }
+            }
+
+            return ids;
+        }
+
+        private int CountActiveParticipants()
+        {
+            var stasis = Plugin.Services?.GetService<IPlayerStasisService>();
+            var count = 0;
+            var players = playerManagerService.GetAllPlayers();
+            if (players == null)
+            {
+                return 0;
+            }
+
+            foreach (var p in players)
+            {
+                if (p == null)
+                {
+                    continue;
+                }
+
+                if (stasis != null && stasis.IsInStasis(p.ConnectionId))
+                {
+                    continue;
+                }
+
+                count++;
+            }
+
+            return count;
         }
 
         private void ApplyLocalPauseState(bool playSfx)
@@ -219,7 +332,7 @@ namespace OmniBonk.Services
                     MyTime.Pause();
                     Time.timeScale = 0f;
                 }
-                else if (!SpawnPlayerPortalPatches.IsWaitingForStageReady)
+                else if (changed && !SpawnPlayerPortalPatches.IsWaitingForStageReady)
                 {
                     MyTime.Unpause();
                     if (Time.timeScale == 0f)
@@ -233,7 +346,7 @@ namespace OmniBonk.Services
                 IsAllowingPauseTransition = false;
             }
 
-            if (paused)
+            if (paused || VotedCount > 0)
             {
                 EnsureBannerCreated();
                 UpdateBannerVisuals();
@@ -275,8 +388,8 @@ namespace OmniBonk.Services
             var panelGo = new GameObject("BannerPanel");
             panelGo.transform.SetParent(bannerRoot.transform, false);
             var panelRect = panelGo.AddComponent<RectTransform>();
-            panelRect.anchorMin = new Vector2(0.28f, 0.91f);
-            panelRect.anchorMax = new Vector2(0.72f, 0.965f);
+            panelRect.anchorMin = new Vector2(0.14f, 0.905f);
+            panelRect.anchorMax = new Vector2(0.86f, 0.965f);
             panelRect.offsetMin = Vector2.zero;
             panelRect.offsetMax = Vector2.zero;
 
@@ -294,7 +407,10 @@ namespace OmniBonk.Services
 
             bannerText = textGo.AddComponent<TextMeshProUGUI>();
             UiFontHelper.ApplyGameFont(bannerText);
-            bannerText.fontSize = 22f;
+            bannerText.fontSize = 21f;
+            bannerText.enableAutoSizing = true;
+            bannerText.fontSizeMin = 14f;
+            bannerText.fontSizeMax = 21f;
             bannerText.fontStyle = FontStyles.Bold;
             bannerText.alignment = TextAlignmentOptions.Center;
             bannerText.color = new Color(1f, 0.92f, 0.55f, 1f);
@@ -309,14 +425,24 @@ namespace OmniBonk.Services
                 return;
             }
 
-            var who = string.IsNullOrWhiteSpace(state.PausedByName)
-                ? $"Игрок {state.PausedByConnectionId}"
-                : state.PausedByName;
             var key = ModConfig.ParseKeyCode(ModConfig.TeamPauseKey, KeyCode.F9);
-            bannerText.text = $"⏸ ПАУЗА КОМАНДЫ — {who} ({key})";
+            var voted = VotedCount;
+            var req = RequiredVoters;
+            var localVoted = HasLocalVoted;
 
-            var pulse = 0.88f + 0.12f * Mathf.Sin(Time.unscaledTime * 3.2f);
-            bannerBg.color = new Color(0.06f, 0.08f, 0.12f, 0.84f * pulse);
+            if (!state.IsTeamPaused)
+            {
+                bannerText.text = $"⏸ Запрос паузы: {voted}/{req} — нажмите {key} ({(localVoted ? "отменить" : "поддержать")})";
+                bannerText.color = new Color(0.95f, 0.96f, 1f, 1f);
+                bannerBg.color = new Color(0.06f, 0.08f, 0.12f, 0.78f);
+            }
+            else
+            {
+                bannerText.text = $"⏸ ПАУЗА КОМАНДЫ ({voted}/{req} за продолжение) — нажмите {key} ({(localVoted ? "отменить" : "продолжить")})";
+                bannerText.color = new Color(1f, 0.92f, 0.55f, 1f);
+                var pulse = 0.88f + 0.12f * Mathf.Sin(Time.unscaledTime * 3.2f);
+                bannerBg.color = new Color(0.06f, 0.08f, 0.12f, 0.84f * pulse);
+            }
         }
 
         private static void TryPlayUiSfx()

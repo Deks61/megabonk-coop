@@ -1,40 +1,125 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using OmniBonk.Common.Messages.GameNetworkMessages;
 
 namespace OmniBonk.Common.Models
 {
     public sealed class TeamPauseState
     {
+        private readonly HashSet<uint> votedIds = new();
+        private uint[] votedSnapshot = Array.Empty<uint>();
+
         public bool IsTeamPaused { get; private set; }
         public uint PausedByConnectionId { get; private set; }
         public string PausedByName { get; private set; } = string.Empty;
+        public IReadOnlyCollection<uint> VotedConnectionIds => votedSnapshot;
+        public int RequiredVoters { get; private set; }
 
-        public TeamPauseStateChanged ApplyHostToggle(
-            uint requesterId,
-            string requesterName,
-            bool? requestedState = null)
+        public bool HasVoted(uint connectionId) => votedIds.Contains(connectionId);
+
+        public TeamPauseStateChanged ApplyHostVote(
+            uint voterId,
+            string voterName,
+            IReadOnlyCollection<uint> activeParticipantIds)
         {
-            var nextState = requestedState ?? !IsTeamPaused;
-            var safeName = requesterName ?? string.Empty;
+            if (activeParticipantIds == null)
+            {
+                throw new ArgumentNullException(nameof(activeParticipantIds));
+            }
 
-            IsTeamPaused = nextState;
-            if (nextState)
+            var safeName = voterName ?? string.Empty;
+            var activeSet = new HashSet<uint>(activeParticipantIds);
+
+            votedIds.IntersectWith(activeSet);
+            RequiredVoters = activeSet.Count;
+
+            if (activeSet.Contains(voterId))
             {
-                PausedByConnectionId = requesterId;
-                PausedByName = safeName;
+                if (!votedIds.Add(voterId))
+                {
+                    votedIds.Remove(voterId);
+                }
             }
-            else
+
+            bool flipped = false;
+            if (activeSet.Count > 0 && votedIds.Count >= activeSet.Count)
             {
-                PausedByConnectionId = 0;
-                PausedByName = string.Empty;
+                IsTeamPaused = !IsTeamPaused;
+                votedIds.Clear();
+                flipped = true;
+
+                if (IsTeamPaused)
+                {
+                    PausedByConnectionId = voterId;
+                    PausedByName = safeName;
+                }
+                else
+                {
+                    PausedByConnectionId = 0;
+                    PausedByName = string.Empty;
+                }
             }
+
+            RebuildSnapshot();
 
             return new TeamPauseStateChanged
             {
-                IsPaused = nextState,
-                TriggeredById = requesterId,
+                IsPaused = IsTeamPaused,
+                TriggeredById = voterId,
                 TriggeredByName = safeName,
-                Reason = nextState ? "TeamPause" : "TeamResume"
+                Reason = flipped ? (IsTeamPaused ? "TeamPause" : "TeamResume") : "vote",
+                VotedConnectionIds = CopySnapshot(),
+                RequiredVoters = RequiredVoters
+            };
+        }
+
+        public TeamPauseStateChanged? ReconcileParticipants(IReadOnlyCollection<uint> activeParticipantIds)
+        {
+            if (activeParticipantIds == null)
+            {
+                throw new ArgumentNullException(nameof(activeParticipantIds));
+            }
+
+            var activeSet = new HashSet<uint>(activeParticipantIds);
+            var previousCount = votedIds.Count;
+            var previousRequired = RequiredVoters;
+
+            votedIds.IntersectWith(activeSet);
+            RequiredVoters = activeSet.Count;
+
+            bool changed = votedIds.Count != previousCount || RequiredVoters != previousRequired;
+            bool flipped = false;
+
+            if (activeSet.Count > 0 && votedIds.Count >= activeSet.Count)
+            {
+                IsTeamPaused = !IsTeamPaused;
+                votedIds.Clear();
+                flipped = true;
+                changed = true;
+
+                if (!IsTeamPaused)
+                {
+                    PausedByConnectionId = 0;
+                    PausedByName = string.Empty;
+                }
+            }
+
+            if (!changed)
+            {
+                return null;
+            }
+
+            RebuildSnapshot();
+
+            return new TeamPauseStateChanged
+            {
+                IsPaused = IsTeamPaused,
+                TriggeredById = flipped && IsTeamPaused ? PausedByConnectionId : 0u,
+                TriggeredByName = flipped && IsTeamPaused ? PausedByName : string.Empty,
+                Reason = flipped ? (IsTeamPaused ? "TeamPause" : "TeamResume") : "reconcile",
+                VotedConnectionIds = CopySnapshot(),
+                RequiredVoters = RequiredVoters
             };
         }
 
@@ -45,11 +130,28 @@ namespace OmniBonk.Common.Models
                 throw new ArgumentNullException(nameof(msg));
             }
 
+            bool wasPaused = IsTeamPaused;
             IsTeamPaused = msg.IsPaused;
+
+            votedIds.Clear();
+            if (msg.VotedConnectionIds != null)
+            {
+                foreach (var id in msg.VotedConnectionIds)
+                {
+                    votedIds.Add(id);
+                }
+            }
+
+            RequiredVoters = Math.Max(0, msg.RequiredVoters);
+            RebuildSnapshot();
+
             if (msg.IsPaused)
             {
-                PausedByConnectionId = msg.TriggeredById;
-                PausedByName = msg.TriggeredByName ?? string.Empty;
+                if (!wasPaused || PausedByConnectionId == 0 || msg.Reason == "TeamPause")
+                {
+                    PausedByConnectionId = msg.TriggeredById;
+                    PausedByName = msg.TriggeredByName ?? string.Empty;
+                }
             }
             else
             {
@@ -63,6 +165,34 @@ namespace OmniBonk.Common.Models
             IsTeamPaused = false;
             PausedByConnectionId = 0;
             PausedByName = string.Empty;
+            RequiredVoters = 0;
+            votedIds.Clear();
+            votedSnapshot = Array.Empty<uint>();
+        }
+
+        private void RebuildSnapshot()
+        {
+            if (votedIds.Count == 0)
+            {
+                votedSnapshot = Array.Empty<uint>();
+                return;
+            }
+
+            var arr = votedIds.ToArray();
+            Array.Sort(arr);
+            votedSnapshot = arr;
+        }
+
+        private uint[] CopySnapshot()
+        {
+            if (votedSnapshot.Length == 0)
+            {
+                return Array.Empty<uint>();
+            }
+
+            var copy = new uint[votedSnapshot.Length];
+            Array.Copy(votedSnapshot, copy, votedSnapshot.Length);
+            return copy;
         }
     }
 }

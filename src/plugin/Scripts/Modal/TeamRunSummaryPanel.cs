@@ -353,6 +353,17 @@ namespace OmniBonk.Scripts.Modal
             restartTeamBtnBg = restartTeamBtnGo.AddComponent<Image>();
             restartTeamBtnBg.color = new Color(0.18f, 0.45f, 0.25f, 0.95f);
 
+            var fallbackBtn = restartTeamBtnGo.AddComponent<UnityEngine.UI.Button>();
+            fallbackBtn.targetGraphic = restartTeamBtnBg;
+            try
+            {
+                fallbackBtn.onClick.AddListener((UnityEngine.Events.UnityAction)TriggerQuickRestartOnce);
+            }
+            catch
+            {
+                // Ignore delegate binding failures on teardown.
+            }
+
             CreateText(
                 restartTeamBtnGo.transform,
                 "Label",
@@ -367,6 +378,12 @@ namespace OmniBonk.Scripts.Modal
 
         private void UpdateProceduralRestartFallback()
         {
+            if (synchronizationService != null && synchronizationService.HasNetplaySessionInitialized())
+            {
+                wasFallbackKeyHeld = false;
+                return;
+            }
+
             if (!usingProceduralRestartFallback || restartTeamBtnGo == null || !restartTeamBtnGo.activeInHierarchy)
             {
                 return;
@@ -388,7 +405,15 @@ namespace OmniBonk.Scripts.Modal
             }
 
             quickRestartTriggered = true;
-            synchronizationService?.TriggerTeamQuickRestart();
+            Patches.MapControllerPatches.AllowNextTeamRestart = true;
+            try
+            {
+                synchronizationService?.TriggerTeamQuickRestart();
+            }
+            finally
+            {
+                Patches.MapControllerPatches.AllowNextTeamRestart = false;
+            }
         }
 
         private void Populate(TeamRunSummaryBroadcast summary)

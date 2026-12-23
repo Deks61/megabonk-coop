@@ -67,6 +67,38 @@ namespace OmniBonk.Services
         GameOver,
     }
 
+    public readonly struct BuybackLocalInfo
+    {
+        public readonly int Cost;
+        public readonly int CurrentGold;
+        public readonly int Level;
+        public readonly int TotalItems;
+        public readonly int BuybacksUsed;
+        public readonly bool HasLivingAlly;
+        public readonly bool IsPending;
+        public readonly bool CanBuyback;
+
+        public BuybackLocalInfo(
+            int cost,
+            int currentGold,
+            int level,
+            int totalItems,
+            int buybacksUsed,
+            bool hasLivingAlly,
+            bool isPending,
+            bool canBuyback)
+        {
+            Cost = cost;
+            CurrentGold = currentGold;
+            Level = level;
+            TotalItems = totalItems;
+            BuybacksUsed = buybacksUsed;
+            HasLivingAlly = hasLivingAlly;
+            IsPending = isPending;
+            CanBuyback = canBuyback;
+        }
+    }
+
     public interface ISynchronizationService
     {
         public bool IsLobbyReady();
@@ -142,7 +174,9 @@ namespace OmniBonk.Services
         public void OnTimerStarted();
         public void OnHatChanged(EHat eHat);
         public void OnSkinSelected(SkinData skin);
-        public void OnRespawn(uint ownerId, Vector3 position);
+        public void OnRespawn(uint ownerId, Vector3 position, bool isBuyback = false, int buybackCost = 0);
+        public BuybackLocalInfo GetLocalBuybackInfo();
+        public bool TryRequestLocalBuyback();
         public bool IsSharedExperienceEnabled();
         public void PlayerXpAddXp(int xp, int amount, float leftOverXp);
         public void RewardFinished();
@@ -232,8 +266,12 @@ namespace OmniBonk.Services
 
         /// <summary>Guards <see cref="OnBossDefeated"/> against its two call sites both firing.</summary>
         private bool hasHandledBossDefeatedThisStage = false;
+        private int buybacksUsedThisRun;
+        private bool buybackPending;
+        private const float BUYBACK_INVINCIBLE_SECONDS = 3.0f;
         private readonly ConcurrentDictionary<uint, ICollection<uint>> pylonChargingPlayers = new();
         private readonly ConcurrentDictionary<uint, ICollection<uint>> lampsChargingPlayers = [];
+        private readonly ConcurrentDictionary<uint, byte> processedFreeChestIds = new();
         private readonly List<GameObject> specificDesertGraves = [];
         private InteractableCoffin currentCoffin = null;
 
@@ -344,6 +382,7 @@ namespace OmniBonk.Services
             EventManager.SubscribeHatChangedEvents(OnReceivedHatChanged);
             EventManager.SubscribeSpawnedReviverEvents(OnReceivedSpawnedReviver);
             EventManager.SubscribePlayerRespawnedEvents(OnReceivedPlayerRespawned);
+            EventManager.SubscribeBuybackRequestEvents(OnReceivedBuybackRequest);
             EventManager.SubscribeAddXpEvents(OnReceivedAddXp);
             EventManager.SubscribeCloseEncounterEvents(OnReceivedCloseEncounter);
             EventManager.SubscribeCloseEncounterStampedEvents(OnReceivedCloseEncounterStamped);
@@ -453,6 +492,8 @@ namespace OmniBonk.Services
 
             // Left latched, the next session's first portal would never open.
             hasHandledBossDefeatedThisStage = false;
+            buybacksUsedThisRun = 0;
+            buybackPending = false;
 
             // The generation bump is what reliably stops the retry routine; Stop() alone can race it.
             readyGeneration++;
@@ -621,8 +662,49 @@ namespace OmniBonk.Services
                 }
             }
 
+            if (toSpawn.SpecificData != null && toSpawn.SpecificData.IsGoldenShrine.HasValue)
+            {
+                var chargeShrine = spawned.GetComponentInChildren<ChargeShrine>();
+                if (chargeShrine != null)
+                {
+                    chargeShrine.isGolden = toSpawn.SpecificData.IsGoldenShrine.Value;
+                    if (chargeShrine.isGolden)
+                    {
+                        ApplyGoldenShrineVisual(chargeShrine);
+                    }
+                }
+            }
+
             DynamicData.For(spawned).Set("netplayId", toSpawn.Id);
             return true;
+        }
+
+        private void ApplyGoldenShrineVisual(ChargeShrine chargeShrine)
+        {
+            if (chargeShrine == null || chargeShrine.goldMaterial == null || chargeShrine.meshRenderer == null)
+            {
+                return;
+            }
+
+            try
+            {
+                var existing = Il2CppFindHelper.RuntimeGetSharedMaterials(chargeShrine.meshRenderer);
+                if (existing != null && existing.Length > 1)
+                {
+                    var updated = new Material[existing.Length];
+                    Array.Copy(existing, updated, existing.Length);
+                    updated[0] = chargeShrine.goldMaterial;
+                    Il2CppFindHelper.RuntimeSetSharedMaterials(chargeShrine.meshRenderer, updated);
+                }
+                else
+                {
+                    Il2CppFindHelper.RuntimeSetSharedMaterials(chargeShrine.meshRenderer, [chargeShrine.goldMaterial]);
+                }
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning($"[shrine] Failed to apply golden shrine material: {ex.Message}");
+            }
         }
 
         /// <summary>False to retry. Must not throw: a throw kills <see cref="NewObjectToSpawnRoutine"/>.</summary>
@@ -631,7 +713,7 @@ namespace OmniBonk.Services
             var rsg = RsgController.Instance;
             if (rsg == null || rsg.allPieces == null)
             {
-                return true;
+                return false;
             }
 
             var allPieces = rsg.allPieces;
@@ -641,13 +723,16 @@ namespace OmniBonk.Services
             {
                 if (rsg.rsgEnd == null)
                 {
-                    return true;
+                    return false;
                 }
 
                 spawnedObjectManagerService.SetSpawnedObject(toUpdate.NetplayId, rsg.rsgEnd.gameObject);
                 DynamicData.For(rsg.rsgEnd.gameObject).Set("netplayId", toUpdate.NetplayId);
                 return true;
             }
+
+            GameObject chestInChildrenMatch = null;
+            GameObject fallbackMatch = null;
 
             foreach (var piece in allPieces)
             {
@@ -657,20 +742,48 @@ namespace OmniBonk.Services
                 }
 
                 var children = Il2CppFindHelper.RuntimeGetComponentsInChildren<Component>(piece.children);
+                if (children == null)
+                {
+                    continue;
+                }
 
                 foreach (var child in children)
                 {
+                    if (child == null || child.gameObject == null || child.transform == null)
+                    {
+                        continue;
+                    }
+
                     var quantizedPos = Quantizer.Quantize(child.transform.position);
                     if (quantizedPos.QuantizedX == position.QuantizedX &&
                         quantizedPos.QuantizedY == position.QuantizedY &&
                         quantizedPos.QuantizedZ == position.QuantizedZ)
                     {
-                        spawnedObjectManagerService.SetSpawnedObject(toUpdate.NetplayId, child.gameObject);
-                        DynamicData.For(child.gameObject).Set("netplayId", toUpdate.NetplayId);
+                        if (child.GetComponent<InteractableChest>() != null)
+                        {
+                            spawnedObjectManagerService.SetSpawnedObject(toUpdate.NetplayId, child.gameObject);
+                            DynamicData.For(child.gameObject).Set("netplayId", toUpdate.NetplayId);
+                            return true;
+                        }
 
-                        return true;
+                        if (chestInChildrenMatch == null && child.gameObject.GetComponentInChildren<InteractableChest>() != null)
+                        {
+                            chestInChildrenMatch = child.gameObject;
+                        }
+                        else if (fallbackMatch == null)
+                        {
+                            fallbackMatch = child.gameObject;
+                        }
                     }
                 }
+            }
+
+            var chosenMatch = chestInChildrenMatch ?? fallbackMatch;
+            if (chosenMatch != null)
+            {
+                spawnedObjectManagerService.SetSpawnedObject(toUpdate.NetplayId, chosenMatch);
+                DynamicData.For(chosenMatch).Set("netplayId", toUpdate.NetplayId);
+                return true;
             }
 
             return false;
@@ -861,6 +974,9 @@ namespace OmniBonk.Services
                 rarity = microWave.rarity;
             }
 
+            var chargeShrine = obj.GetComponentInChildren<ChargeShrine>();
+            bool? isGoldenShrine = chargeShrine != null ? chargeShrine.isGolden : null;
+
             var prefabName = obj.name.Split('(').FirstOrDefault();
 
             IGameNetworkMessage message = new SpawnedObject
@@ -872,11 +988,12 @@ namespace OmniBonk.Services
                 Scale = obj.transform.localScale.ToNumericsVector3(),
                 SpecificData = new Specific
                 {
-                    ShadyGuyRarity = rarity.HasValue ? (int)rarity.Value : -1
+                    ShadyGuyRarity = rarity.HasValue ? (int)rarity.Value : -1,
+                    IsGoldenShrine = isGoldenShrine
                 }
             };
 
-            udpClientService.SendToAllClients(message, NetDelivery.ReliableUnordered);
+            udpClientService.SendToAllClients(message, NetDelivery.ReliableOrdered);
 
         }
 
@@ -1027,6 +1144,7 @@ namespace OmniBonk.Services
             projectileManagerService.ResetForNextLevel();
             pickupManagerService.ResetForNextLevel();
             chestManagerService.ResetForNextLevel();
+            processedFreeChestIds.Clear();
             specificDesertGraves.Clear();
             currentCoffin = null;
 
@@ -2812,11 +2930,22 @@ namespace OmniBonk.Services
                 ChestId = chestId
             };
 
-            udpClientService.SendToAllClients(message, NetDelivery.ReliableUnordered);
+            udpClientService.SendToAllClients(message, NetDelivery.ReliableOrdered);
         }
 
         private void OnReceivedSpawnedChest(SpawnedChest chest)
         {
+            if (chestManagerService.IsChestProcessed(chest.ChestId) || chestManagerService.GetChest(chest.ChestId) != null)
+            {
+                return;
+            }
+
+            if (EffectManager.Instance == null || EffectManager.Instance.openChestNormal == null)
+            {
+                logger.LogWarning($"Cannot spawn chest {chest.ChestId}: EffectManager.openChestNormal is null.");
+                return;
+            }
+
             chestManagerService.PushNextChestId(chest.ChestId);
             // FIX (P1-10, P0-6): restored in finally so a throw cannot latch the flag.
             Plugin.CAN_SPAWN_CHESTS = true;
@@ -2827,6 +2956,10 @@ namespace OmniBonk.Services
             finally
             {
                 Plugin.CAN_SPAWN_CHESTS = false;
+                if (chestManagerService.GetChest(chest.ChestId) == null)
+                {
+                    chestManagerService.DiscardPendingChestId(chest.ChestId);
+                }
             }
         }
 
@@ -2844,17 +2977,32 @@ namespace OmniBonk.Services
                 logger.LogWarning("Chest not found in ChestManagerService when processing OnChestOpened.");
                 return;
             }
+
+            if (!chestManagerService.MarkChestProcessed(chestSpawned.Key))
+            {
+                return;
+            }
+
+            chestManagerService.RemoveChest(chestSpawned.Key);
+
+            var localPlayer = playerManagerService.GetLocalPlayer();
+            if (localPlayer == null)
+            {
+                logger.LogWarning("Local player not found when processing OnChestOpened.");
+                return;
+            }
+
             IGameNetworkMessage message = new ChestOpened
             {
                 ChestId = chestSpawned.Key,
-                OwnerId = playerManagerService.GetLocalPlayer().ConnectionId
+                OwnerId = localPlayer.ConnectionId
             };
             var isHost = IsServerMode() ?? false;
 
             if (isHost)
             {
                 playerStasisService.MarkCheckpointDirty();
-                teamRunStatsTrackerService.RecordChestOpened(playerManagerService.GetLocalPlayer().ConnectionId, chestSpawned.Key);
+                teamRunStatsTrackerService.RecordChestOpened(localPlayer.ConnectionId, chestSpawned.Key);
                 udpClientService.SendToAllClients(message, NetDelivery.ReliableOrdered);
             }
             else
@@ -2866,20 +3014,57 @@ namespace OmniBonk.Services
 
         private void OnReceivedChestOpened(ChestOpened opened)
         {
-            var chestObject = chestManagerService.GetChest(opened.ChestId);
-            if (chestObject == null)
+            var localPlayer = playerManagerService.GetLocalPlayer();
+            if (localPlayer != null && opened.OwnerId == localPlayer.ConnectionId)
             {
-                logger.LogWarning("Chest object not found in ChestManagerService when processing OnReceivedChestOpened.");
                 return;
             }
 
-            if (IsServerMode() ?? false)
+            if ((IsServerMode() ?? false) && !chestManagerService.IsChestProcessed(opened.ChestId))
             {
                 teamRunStatsTrackerService.RecordChestOpened(opened.OwnerId, opened.ChestId);
             }
 
-            // Chests are always per-player; peers only destroy the picked-up dropped chest.
-            GameObject.DestroyImmediate(chestObject);
+            var isFirstProcessing = chestManagerService.MarkChestProcessed(opened.ChestId);
+            var chestObject = chestManagerService.GetChest(opened.ChestId);
+
+            if (!isFirstProcessing)
+            {
+                if (chestObject != null)
+                {
+                    GameObject.DestroyImmediate(chestObject);
+                    chestManagerService.RemoveChest(opened.ChestId);
+                }
+                return;
+            }
+
+            if (chestObject == null)
+            {
+                logger.LogWarning($"Chest object {opened.ChestId} not found in ChestManagerService when processing OnReceivedChestOpened; granting reward anyway.");
+            }
+
+            var isAliveLocal = GameManager.Instance?.player != null
+                && !(GameManager.Instance.player.IsDead())
+                && !Scripts.CameraSwitcher.IsLocalSpectating;
+
+            if (isAliveLocal)
+            {
+                var encounter = Assets.Scripts.UI.InGame.Rewards.EEncounter.ChestNormal;
+                // OB-65: match skip setting so a skipped chest opens no blocking window on peers either.
+                if (lobbySettingsService.SkipsChestAnimation())
+                {
+                    ChestUtility.OpenChestNoAnimation(ChestUtility.EncounterToChestType(encounter));
+                }
+                else if (UiManager.Instance?.encounterWindows != null)
+                {
+                    UiManager.Instance.encounterWindows.AddEncounter(encounter);
+                }
+            }
+
+            if (chestObject != null)
+            {
+                GameObject.DestroyImmediate(chestObject);
+            }
             chestManagerService.RemoveChest(opened.ChestId);
         }
 
@@ -3141,10 +3326,22 @@ namespace OmniBonk.Services
                         netplayId = moai;
                     }
 
+                    var balance = spawnedObjectManagerService.GetByReferenceInChildren<InteractableShrineBalance>(instance.gameObject);
+                    if (balance.HasValue)
+                    {
+                        netplayId = balance;
+                    }
+
                     var microwave = spawnedObjectManagerService.GetByReferenceInChildren<InteractableMicrowave>(instance.gameObject);
                     if (microwave.HasValue)
                     {
                         netplayId = microwave;
+                    }
+
+                    var interactableChestId = spawnedObjectManagerService.GetByReferenceInChildren<InteractableChest>(instance.gameObject);
+                    if (interactableChestId.HasValue)
+                    {
+                        netplayId = interactableChestId;
                     }
                 }
                 catch (Exception ex)
@@ -3177,6 +3374,14 @@ namespace OmniBonk.Services
                 }
             }
 
+            var interactableChest = instance.GetComponentInChildren<InteractableChest>();
+            var isFreeChest = interactableChest != null
+                && (interactableChest.chestType == EChest.Free || interactableChest.chestType == EChest.FreeCrypt);
+            if (isFreeChest && netplayId.HasValue && !processedFreeChestIds.TryAdd(netplayId.Value, 0))
+            {
+                return;
+            }
+
             IGameNetworkMessage message = new InteractableUsed
             {
                 NetplayId = netplayId.HasValue ? netplayId.Value : 0,
@@ -3197,7 +3402,7 @@ namespace OmniBonk.Services
 
             if (isHost)
             {
-                if (netplayId.HasValue && instance.GetComponentInChildren<InteractableChest>() != null)
+                if (netplayId.HasValue && interactableChest != null)
                 {
                     teamRunStatsTrackerService.RecordInteractableChestOpened(
                         playerManagerService.GetLocalPlayer().ConnectionId,
@@ -3236,12 +3441,17 @@ namespace OmniBonk.Services
                 return InteractableAction.Interact;
             }
 
-            if (interactable.GetComponentInChildren<InteractableChest>() != null)
+            var chest = interactable.GetComponentInChildren<InteractableChest>();
+            if (chest != null)
             {
-                return InteractableAction.Destroy;
+                return (chest.chestType == EChest.Free || chest.chestType == EChest.FreeCrypt)
+                    ? InteractableAction.Interact
+                    : InteractableAction.Destroy;
             }
 
             if (
+                interactable.GetComponentInChildren<InteractableShrineMoai>() != null ||
+                interactable.GetComponentInChildren<InteractableShrineBalance>() != null ||
                 interactable.GetComponentInChildren<InteractableShrineCursed>() != null ||
                 interactable.GetComponentInChildren<InteractableShrineGreed>() != null ||
                 interactable.GetComponentInChildren<InteractableShrineChallenge>() != null ||
@@ -3422,7 +3632,14 @@ namespace OmniBonk.Services
                         }
 
                         CountInteractableAsUsed(interactableObj);
-                        GameObject.DestroyImmediate(interactableObj);
+                        if (interactableObj.GetComponentInChildren<InteractableChest>() != null)
+                        {
+                            spawnedObjectManagerService.RemoveSpawnedObject(used.NetplayId, interactableObj, destroyObject: true);
+                        }
+                        else
+                        {
+                            GameObject.DestroyImmediate(interactableObj);
+                        }
                         break;
                     case InteractableAction.Used:
                         CountInteractableAsUsed(interactableObj);
@@ -3461,9 +3678,14 @@ namespace OmniBonk.Services
                         var shrineBalance = interactableObj.GetComponentInChildren<InteractableShrineBalance>();
                         if (shrineBalance != null)
                         {
-                            if (!GameManager.Instance.player.IsDead())
+                            if (GameManager.Instance?.player != null && !GameManager.Instance.player.IsDead() && !Scripts.CameraSwitcher.IsLocalSpectating)
                             {
                                 shrineBalance.Interact();
+                            }
+                            else
+                            {
+                                shrineBalance.done = true;
+                                MarkOneShotShrineDone(shrineBalance, shrineBalance.alertIcon, shrineBalance.minimapIcon);
                             }
                             break;
                         }
@@ -3471,19 +3693,69 @@ namespace OmniBonk.Services
                         var moai = interactableObj.GetComponentInChildren<InteractableShrineMoai>();
                         if (moai != null)
                         {
-                            if (!GameManager.Instance.player.IsDead())
+                            if (GameManager.Instance?.player != null && !GameManager.Instance.player.IsDead() && !Scripts.CameraSwitcher.IsLocalSpectating)
                             {
                                 moai.Interact();
+                            }
+                            else
+                            {
+                                moai.done = true;
+                                MarkOneShotShrineDone(moai, moai.alertIcon, moai.minimapIcon);
                             }
                             break;
                         }
 
-                        var chest = interactableObj.GetComponent<InteractableChest>();
+                        var chest = interactableObj.GetComponentInChildren<InteractableChest>();
                         if (chest != null)
                         {
-                            if (!GameManager.Instance.player.IsDead() && chest.CanAfford())
+                            if (chest.chestType == EChest.Free || chest.chestType == EChest.FreeCrypt)
                             {
-                                chest.Interact();
+                                if (!processedFreeChestIds.TryAdd(used.NetplayId, 0))
+                                {
+                                    spawnedObjectManagerService.RemoveSpawnedObject(used.NetplayId, interactableObj, destroyObject: true);
+                                    break;
+                                }
+
+                                if (GameManager.Instance?.player != null && !GameManager.Instance.player.IsDead() && !Scripts.CameraSwitcher.IsLocalSpectating)
+                                {
+                                    if (chest.opening)
+                                    {
+                                        spawnedObjectManagerService.RemoveSpawnedObject(used.NetplayId, interactableObj, destroyObject: false);
+                                    }
+                                    else
+                                    {
+                                        var interacted = chest.Interact();
+                                        var opened = interacted || chest == null || chest.opening;
+                                        if (!opened)
+                                        {
+                                            var encounter = chest.chestType == EChest.FreeCrypt
+                                                ? Assets.Scripts.UI.InGame.Rewards.EEncounter.ChestFreeCrypt
+                                                : Assets.Scripts.UI.InGame.Rewards.EEncounter.ChestFree;
+                                            if (lobbySettingsService.SkipsChestAnimation())
+                                            {
+                                                ChestUtility.OpenChestNoAnimation(chest.chestType);
+                                            }
+                                            else if (UiManager.Instance?.encounterWindows != null)
+                                            {
+                                                UiManager.Instance.encounterWindows.AddEncounter(encounter);
+                                            }
+                                            spawnedObjectManagerService.RemoveSpawnedObject(used.NetplayId, interactableObj, destroyObject: true);
+                                        }
+                                        else
+                                        {
+                                            spawnedObjectManagerService.RemoveSpawnedObject(used.NetplayId, interactableObj, destroyObject: false);
+                                        }
+                                    }
+                                }
+                                else
+                                {
+                                    spawnedObjectManagerService.RemoveSpawnedObject(used.NetplayId, interactableObj, destroyObject: true);
+                                }
+                            }
+                            else
+                            {
+                                // Defensive: paid chests normally travel as Destroy.
+                                spawnedObjectManagerService.RemoveSpawnedObject(used.NetplayId, interactableObj, destroyObject: true);
                             }
                             break;
                         }
@@ -3688,9 +3960,37 @@ namespace OmniBonk.Services
             }
 
             // OB-12: outside the switch so Interact counts exactly once whichever exit ran.
-            if (used.Action == InteractableAction.Interact)
+            if (used.Action == InteractableAction.Interact && interactableObj != null)
             {
                 CountInteractableIfDispatchDidNot(interactableObj, counterBefore);
+            }
+        }
+
+        private static void MarkOneShotShrineDone(BaseInteractable shrine, GameObject alertIcon, GameObject minimapIcon)
+        {
+            if (alertIcon != null)
+            {
+                GameObject.Destroy(alertIcon);
+            }
+
+            if (minimapIcon != null)
+            {
+                minimapIcon.SetActive(false);
+            }
+
+            if (shrine != null)
+            {
+                var colliders = Il2CppFindHelper.RuntimeGetComponentsInChildren<Collider>(shrine.gameObject, true);
+                if (colliders != null)
+                {
+                    foreach (var col in colliders)
+                    {
+                        if (col != null)
+                        {
+                            col.enabled = false;
+                        }
+                    }
+                }
             }
         }
 
@@ -5055,6 +5355,7 @@ namespace OmniBonk.Services
             readinessService.RemoveParticipant(disconnected.ConnectionId);
 
             RemoveShrineCharger(disconnected.ConnectionId);
+            teamPauseService?.OnParticipantsChanged();
 
             var isHost = IsServerMode() ?? false;
             var canRetarget = isHost && GameManager.Instance != null && GameManager.Instance.player != null;
@@ -5611,25 +5912,239 @@ namespace OmniBonk.Services
             playerManagerService.UpdatePlayer(localPlayer);
         }
 
-        public void OnRespawn(uint ownerId, Vector3 position)
+        public BuybackLocalInfo GetLocalBuybackInfo()
+        {
+            try
+            {
+                var localConnId = playerManagerService.GetLocalConnectionId();
+                var hasLivingAlly = false;
+                foreach (var p in playerManagerService.GetAllPlayersAlive())
+                {
+                    if (p != null && p.ConnectionId != localConnId && !playerStasisService.IsInStasis(p.ConnectionId))
+                    {
+                        hasLivingAlly = true;
+                        break;
+                    }
+                }
+
+                var player = GameManager.Instance?.player;
+                var inv = player?.inventory;
+                var level = inv?.playerXp != null ? Math.Max(0, inv.playerXp.level) : 0;
+                var currentGold = inv != null ? Math.Max(0, inv.goldInt) : 0;
+
+                var rarityCounts = new Dictionary<int, int>();
+                var totalItems = 0;
+                var itemInventory = inv?.itemInventory;
+                var items = itemInventory?.items;
+                var dataManager = DataManager.Instance;
+                if (itemInventory != null && items != null)
+                {
+                    foreach (var eItem in items.Keys)
+                    {
+                        var amount = itemInventory.GetAmount(eItem);
+                        if (amount <= 0)
+                        {
+                            continue;
+                        }
+
+                        totalItems += amount;
+                        var itemData = dataManager != null ? dataManager.GetItem(eItem) : null;
+                        var rarity = itemData != null ? (int)itemData.rarity : 0;
+                        if (rarityCounts.TryGetValue(rarity, out var existing))
+                        {
+                            rarityCounts[rarity] = existing + amount;
+                        }
+                        else
+                        {
+                            rarityCounts[rarity] = amount;
+                        }
+                    }
+                }
+
+                var multiplier = ModConfig.BuybackCostMultiplier != null ? ModConfig.BuybackCostMultiplier.Value : 1.0f;
+                var cost = BuybackCalculator.CalculateCost(level, rarityCounts, buybacksUsedThisRun, multiplier);
+                var isDead = (player?.IsDead() is true) || Scripts.CameraSwitcher.IsLocalSpectating;
+                var canBuyback = HasNetplaySessionStarted() && isDead && !buybackPending && hasLivingAlly && currentGold >= cost;
+
+                return new BuybackLocalInfo(cost, currentGold, level, totalItems, buybacksUsedThisRun, hasLivingAlly, buybackPending, canBuyback);
+            }
+            catch (Exception ex)
+            {
+                logger.LogDebug($"[buyback] Could not compute local buyback info: {ex.Message}");
+                return new BuybackLocalInfo(0, 0, 0, 0, buybacksUsedThisRun, false, buybackPending, false);
+            }
+        }
+
+        public bool TryRequestLocalBuyback()
+        {
+            if (!HasNetplaySessionStarted() || IsLoadingNextLevel())
+            {
+                return false;
+            }
+
+            var info = GetLocalBuybackInfo();
+            if (!info.CanBuyback)
+            {
+                return false;
+            }
+
+            var localPlayer = playerManagerService.GetLocalPlayer();
+            if (localPlayer == null)
+            {
+                return false;
+            }
+
+            buybackPending = true;
+            var request = new BuybackRequest
+            {
+                PlayerId = localPlayer.ConnectionId,
+                Cost = info.Cost,
+                Level = info.Level,
+                TotalItems = info.TotalItems
+            };
+
+            if (IsServerMode() ?? false)
+            {
+                OnReceivedBuybackRequest(request);
+            }
+            else
+            {
+                udpClientService.SendToHost(request, NetDelivery.ReliableOrdered);
+            }
+
+            logger.LogInfo($"[buyback] Requested buyback cost={info.Cost} gold={info.CurrentGold} lvl={info.Level} items={info.TotalItems} used={buybacksUsedThisRun}.");
+            return true;
+        }
+
+        private void OnReceivedBuybackRequest(BuybackRequest req)
+        {
+            if (req == null || !HasNetplaySessionStarted() || !(IsServerMode() ?? false))
+            {
+                return;
+            }
+
+            var targetPlayer = playerManagerService.GetPlayer(req.PlayerId);
+            if (targetPlayer == null || targetPlayer.Hp > 0 || playerManagerService.IsGameOver())
+            {
+                if (req.PlayerId == playerManagerService.GetLocalConnectionId())
+                {
+                    buybackPending = false;
+                }
+                return;
+            }
+
+            Vector3? respawnPos = null;
+            foreach (var (objId, obj) in spawnedObjectManagerService.GetAllSpawnedObjects().ToList())
+            {
+                var reviver = obj != null ? obj.GetComponent<InteractableReviver>() : null;
+                if (reviver != null && reviver.OwnerId == req.PlayerId)
+                {
+                    if (!respawnPos.HasValue)
+                    {
+                        respawnPos = obj.transform.position + new Vector3(0, 2f, 0);
+                    }
+                    reviver.CleanupForBuyback();
+                    spawnedObjectManagerService.RemoveSpawnedObject(objId, obj, true);
+                }
+            }
+
+            if (!respawnPos.HasValue)
+            {
+                var allyPos = NearestLivingPlayerPosition(Vector3.zero, req.PlayerId);
+                if (allyPos.HasValue)
+                {
+                    respawnPos = allyPos.Value + new Vector3(0, 2f, 0);
+                }
+                else if (GameManager.Instance?.player != null)
+                {
+                    respawnPos = GameManager.Instance.player.transform.position + new Vector3(0, 2f, 0);
+                }
+                else
+                {
+                    respawnPos = Vector3.zero;
+                }
+            }
+
+            var buybackCost = Math.Max(0, req.Cost);
+            logger.LogInfo($"[buyback] Host approved buyback for {targetPlayer.Name} ({req.PlayerId}) cost={buybackCost} lvl={req.Level} items={req.TotalItems} at {respawnPos.Value}.");
+            OnRespawn(req.PlayerId, respawnPos.Value, isBuyback: true, buybackCost: buybackCost);
+        }
+
+        private void ApplyLocalBuybackPostRevive(int buybackCost)
+        {
+            buybacksUsedThisRun++;
+            buybackPending = false;
+
+            var inv = GameManager.Instance?.player?.inventory;
+            if (inv != null && buybackCost > 0)
+            {
+                var deduct = Math.Min(Math.Max(0, inv.goldInt), buybackCost);
+                if (deduct > 0)
+                {
+                    using (Plugin.SuppressOutbound())
+                    {
+                        inv.ChangeGold(-deduct);
+                    }
+                }
+            }
+
+            playerStasisService?.MarkCheckpointDirty(immediate: true);
+            playerStasisService?.StartRejoinGrace(BUYBACK_INVINCIBLE_SECONDS);
+            logger.LogInfo($"[buyback] Local buyback complete; deducted={buybackCost}, buybacksUsed={buybacksUsedThisRun}, grace={BUYBACK_INVINCIBLE_SECONDS:F1}s.");
+        }
+
+        private void ShowBuybackNotification(uint ownerId, int buybackCost)
+        {
+            try
+            {
+                var playerName = playerManagerService.GetPlayer(ownerId)?.Name ?? $"Игрок {ownerId}";
+                Plugin.StartNotification(
+                    ("OmniBonk", "BuybackToastTitle"),
+                    ("OmniBonk", "BuybackToastDesc"),
+                    [playerName, buybackCost.ToString()],
+                    AudioManager.Instance?.uiSelect,
+                    item: EItem.Key
+                );
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning($"[buyback] Could not show buyback notification for {ownerId}: {ex.Message}");
+            }
+        }
+
+        public void OnRespawn(uint ownerId, Vector3 position, bool isBuyback = false, int buybackCost = 0)
         {
             var netplayer = playerManagerService.GetNetPlayerByNetplayId(ownerId);
             if (netplayer != null)
             {
                 netplayer.Respawn(position);
                 var player = playerManagerService.GetPlayer(ownerId);
-                player.Hp = player.MaxHp;
-                playerManagerService.UpdatePlayer(player);
+                if (player != null)
+                {
+                    player.Hp = player.MaxHp;
+                    playerManagerService.UpdatePlayer(player);
+                }
             }
             else
             {
                 ReviveLocalPlayer(position);
+                if (isBuyback)
+                {
+                    ApplyLocalBuybackPostRevive(buybackCost);
+                }
+            }
+
+            if (isBuyback)
+            {
+                ShowBuybackNotification(ownerId, buybackCost);
             }
 
             IGameNetworkMessage message = new PlayerRespawned
             {
                 OwnerId = ownerId,
-                Position = Quantizer.Quantize(position)
+                Position = Quantizer.Quantize(position),
+                IsBuyback = isBuyback,
+                BuybackCost = buybackCost
             };
 
             udpClientService.SendToAllClients(message, NetDelivery.ReliableOrdered);
@@ -5652,6 +6167,10 @@ namespace OmniBonk.Services
             else
             {
                 ReviveLocalPlayer(Quantizer.Dequantize(respawned.Position));
+                if (respawned.IsBuyback)
+                {
+                    ApplyLocalBuybackPostRevive(respawned.BuybackCost);
+                }
             }
 
             foreach (var (objId, obj) in spawnedObjectManagerService.GetAllSpawnedObjects().ToList())
@@ -5659,14 +6178,21 @@ namespace OmniBonk.Services
                 var reviver = obj != null ? obj.GetComponent<InteractableReviver>() : null;
                 if (reviver != null && reviver.OwnerId == respawned.OwnerId)
                 {
+                    reviver.CleanupForBuyback();
                     spawnedObjectManagerService.RemoveSpawnedObject(objId, obj, true);
                 }
+            }
+
+            if (respawned.IsBuyback)
+            {
+                ShowBuybackNotification(respawned.OwnerId, respawned.BuybackCost);
             }
         }
 
         /// <summary>OB-20: the one local revive. <paramref name="position"/> is null at a level transition.</summary>
         private void ReviveLocalPlayer(Vector3? position)
         {
+            buybackPending = false;
             RewardStealthHelper.ForceClear(notifyPeers: position.HasValue);
 
             var player = GameManager.Instance.player;
@@ -6304,6 +6830,8 @@ namespace OmniBonk.Services
             specificDesertGraves.Clear();
             currentCoffin = null;
             hasHandledBossDefeatedThisStage = false;
+            buybacksUsedThisRun = 0;
+            buybackPending = false;
 
             PrepareForNextLevel();
             Plugin.Instance.ClearPrefabs();
@@ -6353,6 +6881,7 @@ namespace OmniBonk.Services
             RewardStealthHelper.ClearRemotePlayerStealth(connectionId);
             readinessService.RemoveParticipant(connectionId);
             RemoveShrineCharger(connectionId);
+            teamPauseService?.OnParticipantsChanged();
             playerManagerService.GetNetPlayerByNetplayId(connectionId)?.SetStasis(true);
 
             if (GameManager.Instance != null && GameManager.Instance.player != null)
@@ -6383,6 +6912,7 @@ namespace OmniBonk.Services
             RewardStealthHelper.ClearRemotePlayerStealth(message.ConnectionId);
             readinessService.RemoveParticipant(message.ConnectionId);
             RemoveShrineCharger(message.ConnectionId);
+            teamPauseService?.OnParticipantsChanged();
             DestroyActiveReviversForPlayer(message.ConnectionId);
             playerManagerService.GetNetPlayerByNetplayId(message.ConnectionId)?.SetStasis(true);
             logger.LogInfo($"[stasis] Remote player {message.PlayerName} ({message.ConnectionId}) is now in stasis.");
@@ -6454,6 +6984,8 @@ namespace OmniBonk.Services
                 player.Hp = player.MaxHp;
                 playerManagerService.UpdatePlayer(player);
             }
+
+            teamPauseService?.OnParticipantsChanged();
 
             var hostPos = GameManager.Instance?.player != null
                 ? GameManager.Instance.player.transform.position
@@ -6545,6 +7077,8 @@ namespace OmniBonk.Services
                     peer.Hp = peer.MaxHp > 0 ? peer.MaxHp : 100u;
                     playerManagerService.UpdatePlayer(peer);
                 }
+
+                teamPauseService?.OnParticipantsChanged();
 
                 var np = playerManagerService.GetNetPlayerByNetplayId(message.ConnectionId);
                 if (np == null && GameManager.Instance?.player != null)
@@ -6815,6 +7349,9 @@ namespace OmniBonk.Services
                     rarity = microWave.rarity;
                 }
 
+                var chargeShrine = obj.GetComponentInChildren<ChargeShrine>();
+                bool? isGoldenShrine = chargeShrine != null ? chargeShrine.isGolden : null;
+
                 var prefabName = obj.name.Split('(').FirstOrDefault();
                 udpClientService.SendToClient(connectionId, new SpawnedObject
                 {
@@ -6825,7 +7362,8 @@ namespace OmniBonk.Services
                     Scale = obj.transform.localScale.ToNumericsVector3(),
                     SpecificData = new Specific
                     {
-                        ShadyGuyRarity = rarity.HasValue ? (int)rarity.Value : -1
+                        ShadyGuyRarity = rarity.HasValue ? (int)rarity.Value : -1,
+                        IsGoldenShrine = isGoldenShrine
                     }
                 });
                 objectsSent++;
@@ -6889,6 +7427,7 @@ namespace OmniBonk.Services
                 var reviver = obj.GetComponent<InteractableReviver>();
                 if (reviver != null && reviver.OwnerId == ownerConnectionId)
                 {
+                    reviver.CleanupForBuyback();
                     spawnedObjectManagerService.RemoveSpawnedObject(netplayId, obj, destroyObject: true);
                 }
             }

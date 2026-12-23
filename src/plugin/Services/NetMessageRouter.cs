@@ -441,6 +441,9 @@ namespace OmniBonk.Services
                 case PlayerProgressCheckpoint progressCheckpoint:
                     EventManager.OnPlayerProgressCheckpoint(progressCheckpoint);
                     break;
+                case BuybackRequest buybackRequest:
+                    EventManager.OnBuybackRequest(buybackRequest);
+                    break;
                 default:
                     return false;
             }

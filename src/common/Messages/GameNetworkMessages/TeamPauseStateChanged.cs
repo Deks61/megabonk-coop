@@ -9,5 +9,7 @@ namespace OmniBonk.Common.Messages.GameNetworkMessages
         public uint TriggeredById { get; set; }
         public string TriggeredByName { get; set; } = string.Empty;
         public string Reason { get; set; } = string.Empty;
+        public uint[] VotedConnectionIds { get; set; } = System.Array.Empty<uint>();
+        public int RequiredVoters { get; set; }
     }
 }
