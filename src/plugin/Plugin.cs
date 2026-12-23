@@ -1,4 +1,5 @@
 using Assets.Scripts.Actors;
+using Assets.Scripts.Actors.Player;
 using Assets.Scripts.Managers;
 using Assets.Scripts.Game.MapGeneration.MapEvents;
 using Assets.Scripts.Inventory__Items__Pickups;
@@ -142,6 +143,8 @@ namespace OmniBonk
         private Il2CppSystem.Action<PlayerHealth, float, bool> originalHealthHealAction = null;
         private Il2CppSystem.Action<PlayerHealth, DamageContainer, bool> originalHealthTakeDamageAction = null;
         private Il2CppSystem.Action<PlayerHealth> originalHealthOverhealUpdateAction = null;
+        private Il2CppSystem.Action<PlayerInventory, int> originalGoldChangeAction = null;
+        private Il2CppSystem.Action<PlayerInventory> originalPlayerInventoryInitializedAction = null;
 
         // Separate flag / depth counter: saved originals can legitimately be null, and scopes may nest.
         private bool hasPreventedDeath = false;
@@ -658,6 +661,8 @@ namespace OmniBonk
                 originalHealthHealAction = PlayerHealth.A_Heal;
                 originalHealthTakeDamageAction = PlayerHealth.A_TakeDamage;
                 originalHealthOverhealUpdateAction = PlayerHealth.A_OverhealUpdate;
+                originalGoldChangeAction = PlayerInventory.A_GoldChange;
+                originalPlayerInventoryInitializedAction = MyPlayer.A_PlayerInventoryInitialized;
 
                 WeaponInventory.A_WeaponAdded = null;
                 PlayerStatsNew.A_StatUpdate = null;
@@ -668,6 +673,8 @@ namespace OmniBonk
                 PlayerHealth.A_Heal = null;
                 PlayerHealth.A_TakeDamage = null;
                 PlayerHealth.A_OverhealUpdate = null;
+                PlayerInventory.A_GoldChange = null;
+                MyPlayer.A_PlayerInventoryInitialized = null;
             }
 
             inventoryActionSuppressionDepth++;
@@ -696,6 +703,8 @@ namespace OmniBonk
             PlayerHealth.A_Heal = originalHealthHealAction;
             PlayerHealth.A_TakeDamage = originalHealthTakeDamageAction;
             PlayerHealth.A_OverhealUpdate = originalHealthOverhealUpdateAction;
+            PlayerInventory.A_GoldChange = originalGoldChangeAction;
+            MyPlayer.A_PlayerInventoryInitialized = originalPlayerInventoryInitializedAction;
 
             originalWeaponAddedAction = null;
             originalStatUpdateAction = null;
@@ -706,6 +715,8 @@ namespace OmniBonk
             originalHealthHealAction = null;
             originalHealthTakeDamageAction = null;
             originalHealthOverhealUpdateAction = null;
+            originalGoldChangeAction = null;
+            originalPlayerInventoryInitializedAction = null;
         }
 
         /// <summary>Null off the Desert or before they exist (storm messages can arrive late).</summary>

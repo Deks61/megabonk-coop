@@ -1,6 +1,7 @@
 using Assets.Scripts.Actors.Enemies;
 using Assets.Scripts.Utility;
 using Il2CppInterop.Runtime.Attributes;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using OmniBonk.Configuration;
 using OmniBonk.Helpers;
 using OmniBonk.Services;
@@ -95,9 +96,12 @@ namespace OmniBonk.Scripts
         private int lastDisplayIndex = -1;
         private bool hasLoggedSpectatorEntry = false;
         private bool hasLoggedInputSource = false;
+        private bool hasLoggedGhostDetach = false;
 
         private static Func<string, float>? unityGetAxisRaw;
         private static bool unityGetAxisRawResolved = false;
+        private static MethodInfo? physicsRaycastAll;
+        private static bool physicsRaycastAllResolved = false;
 
         private Vector3 smoothedTargetPosition = Vector3.zero;
 
@@ -735,6 +739,7 @@ namespace OmniBonk.Scripts
             {
                 hasLoggedSpectatorEntry = false;
                 hasLoggedInputSource = false;
+                hasLoggedGhostDetach = false;
                 if (playerCam?.camera != null)
                 {
                     var cameraEuler = playerCam.camera.transform.eulerAngles;
@@ -788,8 +793,10 @@ namespace OmniBonk.Scripts
 
             if (!wasSpectating)
             {
+                ghostDeathOriginY = target.Model.transform.position.y;
                 hasLoggedSpectatorEntry = false;
                 hasLoggedInputSource = false;
+                hasLoggedGhostDetach = false;
                 if (playerCam?.camera != null)
                 {
                     var cameraEuler = playerCam.camera.transform.eulerAngles;
@@ -826,6 +833,7 @@ namespace OmniBonk.Scripts
             targetIndex = -1;
             ghostPosition = Vector3.zero;
             hasLastPlayerRotation = false;
+            hasLoggedGhostDetach = false;
 
             lastPlayerRotation = Vector3.zero;
             wasLeftClickPressed = false;
@@ -909,6 +917,7 @@ namespace OmniBonk.Scripts
             lastDisplayIndex = -1;
             hasLoggedSpectatorEntry = false;
             hasLoggedInputSource = false;
+            hasLoggedGhostDetach = false;
             smoothedTargetPosition = Vector3.zero;
             currentZ = cameraDistance;
             wasLeftClickPressed = false;
@@ -940,6 +949,7 @@ namespace OmniBonk.Scripts
             targetIndex = -1;
             lastPlayerRotation = Vector3.zero;
             hasLastPlayerRotation = false;
+            hasLoggedGhostDetach = false;
 
             UpdateUI();
         }
@@ -1005,24 +1015,158 @@ namespace OmniBonk.Scripts
             Plugin.Log.LogInfo("No eligible ally left to follow; detaching to Ghost Free-Fly.");
             var camPos = GameManager.Instance?.playerCamera?.camera?.transform.position
                 ?? (smoothedTargetPosition != Vector3.zero ? smoothedTargetPosition : ghostPosition);
+            ghostDeathOriginY = targetTransform != null ? targetTransform.position.y : camPos.y - 3.5f;
             Mode = SpectateMode.GhostFreeFly;
             targetTransform = null;
             targetConnectionId = 0;
             targetPlayerName = "";
             targetIndex = -1;
             ghostPosition = camPos;
+            LogGhostDetachIfNeeded();
             UpdateUI();
         }
 
-        private float ComputeSoftFloorY(Vector3 pos)
+        [HideFromIl2Cpp]
+        private void LogGhostDetachIfNeeded()
         {
-            var probeOrigin = new Vector3(pos.x, pos.y + 2f, pos.z);
-            if (Physics.Raycast(probeOrigin, Vector3.down, out var hit, 120f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
+            if (hasLoggedGhostDetach)
             {
-                return hit.point.y + 0.8f;
+                return;
             }
 
-            return Mathf.Max(ghostDeathOriginY - 25f, -50f);
+            hasLoggedGhostDetach = true;
+            var gm = GameManager.Instance;
+            int groundMask = gm != null ? gm.whatIsGround.value : 0;
+            Plugin.Log.LogInfo(
+                $"[spectator-cam] Detached to GhostFreeFly pos={ghostPosition} pitch={pitch:F1} yaw={yaw:F1} originY={ghostDeathOriginY:F2} groundMask=0x{groundMask:X}");
+        }
+
+        [HideFromIl2Cpp]
+        private static bool IsIgnoredFloorCollider(Collider? collider)
+        {
+            if (collider == null || collider.isTrigger)
+            {
+                return true;
+            }
+
+            var obj = collider.gameObject;
+            if (obj == null)
+            {
+                return true;
+            }
+
+            if (obj.CompareTag("MainCamera")
+                || obj.CompareTag("CameraFade")
+                || obj.CompareTag("CameraIgnore")
+                || obj.CompareTag("Ignore")
+                || obj.CompareTag("Player")
+                || obj.CompareTag("Interactable")
+                || string.Equals(obj.tag, "Enemy", StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            if (obj.GetComponentInChildren<Enemy>() != null)
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        [HideFromIl2Cpp]
+        private static bool TryFindHighestGroundHit(Vector3 probeOrigin, float maxDistance, float maxHitY, int groundMask, out float bestHitY)
+        {
+            bestHitY = float.NegativeInfinity;
+
+            if (!physicsRaycastAllResolved)
+            {
+                physicsRaycastAllResolved = true;
+                physicsRaycastAll = typeof(Physics).GetMethod(
+                    "RaycastAll",
+                    BindingFlags.Public | BindingFlags.Static,
+                    null,
+                    new[] { typeof(Vector3), typeof(Vector3), typeof(float), typeof(int), typeof(QueryTriggerInteraction) },
+                    null);
+                if (physicsRaycastAll == null)
+                {
+                    Plugin.Log.LogWarning("[spectator-cam] Could not resolve Physics.RaycastAll; falling back to Physics.Raycast.");
+                }
+            }
+
+            if (physicsRaycastAll != null)
+            {
+                try
+                {
+                    var result = physicsRaycastAll.Invoke(
+                        null,
+                        new object[] { probeOrigin, Vector3.down, maxDistance, groundMask, QueryTriggerInteraction.Ignore });
+
+                    if (result is Il2CppArrayBase<RaycastHit> il2CppHits)
+                    {
+                        for (int i = 0; i < il2CppHits.Length; i++)
+                        {
+                            var hit = il2CppHits[i];
+                            if (hit.normal.y <= 0.5f || hit.point.y > maxHitY) continue;
+                            if (IsIgnoredFloorCollider(hit.collider)) continue;
+                            if (hit.point.y > bestHitY) bestHitY = hit.point.y;
+                        }
+                        return bestHitY > float.NegativeInfinity;
+                    }
+
+                    if (result is RaycastHit[] managedHits)
+                    {
+                        for (int i = 0; i < managedHits.Length; i++)
+                        {
+                            var hit = managedHits[i];
+                            if (hit.normal.y <= 0.5f || hit.point.y > maxHitY) continue;
+                            if (IsIgnoredFloorCollider(hit.collider)) continue;
+                            if (hit.point.y > bestHitY) bestHitY = hit.point.y;
+                        }
+                        return bestHitY > float.NegativeInfinity;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Plugin.Log.LogWarning($"[spectator-cam] Physics.RaycastAll failed; falling back to Physics.Raycast: {ex.Message}");
+                    physicsRaycastAll = null;
+                }
+            }
+
+            if (Physics.Raycast(probeOrigin, Vector3.down, out var singleHit, maxDistance, groundMask, QueryTriggerInteraction.Ignore)
+                && singleHit.normal.y > 0.5f
+                && singleHit.point.y <= maxHitY
+                && !IsIgnoredFloorCollider(singleHit.collider))
+            {
+                bestHitY = singleHit.point.y;
+                return true;
+            }
+
+            return false;
+        }
+
+        [HideFromIl2Cpp]
+        private float ComputeSoftFloorY(Vector3 pos, float prevY)
+        {
+            var gm = GameManager.Instance;
+            int groundMask = gm != null ? gm.whatIsGround.value : 0;
+            if (groundMask != 0)
+            {
+                float referenceY = pos.y < prevY ? prevY : pos.y;
+                float probeY = pos.y < prevY ? prevY + 0.05f : pos.y + 0.15f;
+                float maxDistance = 120f + Mathf.Max(0f, probeY - pos.y);
+                var probeOrigin = new Vector3(pos.x, probeY, pos.z);
+                if (TryFindHighestGroundHit(probeOrigin, maxDistance, referenceY + 0.05f, groundMask, out var bestHitY))
+                {
+                    // Never launch the camera upward above its pre-move height.
+                    return Mathf.Min(bestHitY + 0.8f, prevY);
+                }
+            }
+
+            float fallbackMinY = ghostDeathOriginY < -25f
+                ? ghostDeathOriginY - 25f
+                : Mathf.Max(ghostDeathOriginY - 25f, -50f);
+            return fallbackMinY <= prevY ? fallbackMinY : float.NegativeInfinity;
         }
 
         [HideFromIl2Cpp]
@@ -1143,11 +1287,13 @@ namespace OmniBonk.Scripts
                     ghostPosition = camPos.HasValue
                         ? camPos.Value
                         : (smoothedTargetPosition != Vector3.zero ? smoothedTargetPosition : targetTransform.position + Vector3.up * 3.5f);
+                    ghostDeathOriginY = targetTransform != null ? targetTransform.position.y : ghostPosition.y - 3.5f;
                     Mode = SpectateMode.GhostFreeFly;
                     targetTransform = null;
                     targetConnectionId = 0;
                     targetPlayerName = "";
                     targetIndex = -1;
+                    LogGhostDetachIfNeeded();
                     UpdateUI();
                 }
             }
@@ -1155,27 +1301,32 @@ namespace OmniBonk.Scripts
             if (Mode == SpectateMode.GhostFreeFly)
             {
                 var moveDir = Vector3.zero;
-                var rotation = Quaternion.Euler(pitch, yaw, 0f);
+                var lookRotation = Quaternion.Euler(pitch, yaw, 0f);
+                var flatRotation = Quaternion.Euler(0f, yaw, 0f);
 
-                if (IsKeyHeld(KeyCode.W)) moveDir += rotation * Vector3.forward;
-                if (IsKeyHeld(KeyCode.S)) moveDir += rotation * Vector3.back;
-                if (IsKeyHeld(KeyCode.D)) moveDir += rotation * Vector3.right;
-                if (IsKeyHeld(KeyCode.A)) moveDir += rotation * Vector3.left;
+                if (IsKeyHeld(KeyCode.W)) moveDir += lookRotation * Vector3.forward;
+                if (IsKeyHeld(KeyCode.S)) moveDir += lookRotation * Vector3.back;
+                if (IsKeyHeld(KeyCode.D)) moveDir += flatRotation * Vector3.right;
+                if (IsKeyHeld(KeyCode.A)) moveDir += flatRotation * Vector3.left;
                 if (IsKeyHeld(KeyCode.Space)) moveDir += Vector3.up;
                 if (IsKeyHeld(KeyCode.LeftControl)) moveDir += Vector3.down;
 
                 if (moveDir.sqrMagnitude > 0.001f)
                 {
                     moveDir.Normalize();
+                    var prevY = ghostPosition.y;
                     var baseSpeed = ModConfig.GhostFlySpeed != null ? ModConfig.GhostFlySpeed.Value : 28f;
                     var mult = IsKeyHeld(KeyCode.LeftShift) && ModConfig.GhostFastMultiplier != null
                         ? ModConfig.GhostFastMultiplier.Value
                         : 1f;
                     ghostPosition += moveDir * (baseSpeed * mult * Time.unscaledDeltaTime);
-                    var minY = ComputeSoftFloorY(ghostPosition);
-                    if (ghostPosition.y < minY)
+                    if (moveDir.y <= 0f)
                     {
-                        ghostPosition.y = minY;
+                        var minY = ComputeSoftFloorY(ghostPosition, prevY);
+                        if (minY <= prevY && ghostPosition.y < minY)
+                        {
+                            ghostPosition.y = minY;
+                        }
                     }
                 }
             }

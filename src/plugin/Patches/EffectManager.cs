@@ -10,6 +10,42 @@ namespace OmniBonk.Patches
     internal static class EffectManagerPatches
     {
         private static readonly ISynchronizationService synchronizationService = Plugin.Services.GetService<ISynchronizationService>();
+        private static readonly IPlayerManagerService playerManagerService = Plugin.Services.GetService<IPlayerManagerService>();
+        private static readonly ITrackerService trackerService = Plugin.Services.GetService<ITrackerService>();
+
+        /// <summary>
+        /// Keeps death visuals on remote kills while suppressing <c>MoneyUtility.SpawnMoney</c> so teammate kills
+        /// do not spawn coins flying into the local player.
+        /// Non-virtual, single overload, XrefRange 256200..256265 in Assembly-CSharp.dll.
+        /// </summary>
+        [HarmonyPrefix]
+        [HarmonyPatch(nameof(EffectManager.OnEnemyDied))]
+        public static void OnEnemyDied_Prefix(out bool __state)
+        {
+            __state = false;
+
+            if (synchronizationService == null || !synchronizationService.HasNetplaySessionStarted())
+            {
+                return;
+            }
+
+            var attacker = trackerService?.GetCurrentPlayerId();
+            if (attacker.HasValue && playerManagerService != null && !playerManagerService.IsLocalConnectionId(attacker.Value))
+            {
+                MoneyUtilityPatches.PushSuppressRemoteMoneySpawn();
+                __state = true;
+            }
+        }
+
+        [HarmonyFinalizer]
+        [HarmonyPatch(nameof(EffectManager.OnEnemyDied))]
+        public static void OnEnemyDied_Finalizer(bool __state)
+        {
+            if (__state)
+            {
+                MoneyUtilityPatches.PopSuppressRemoteMoneySpawn();
+            }
+        }
 
         /// <summary>Host only spawns chests.</summary>
         [HarmonyPrefix]

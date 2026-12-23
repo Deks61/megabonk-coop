@@ -29,6 +29,11 @@ namespace OmniBonk.Patches
                 return true;
             }
 
+            if (MoneyFlyingPatches.IsInLocalMoneyPickup)
+            {
+                return true;
+            }
+
             var peaked = playerManagerService.PeakNetplayerPositionRequest();
             if (peaked.HasValue && playerManagerService.IsRemoteConnectionId(peaked.Value))
             {
@@ -38,7 +43,14 @@ namespace OmniBonk.Patches
                     return true;
                 }
                 shouldIgnoreNextPatch = true;
-                __result = netPlayer.Inventory.playerStats.GetStat(stat);
+                try
+                {
+                    __result = netPlayer.Inventory.playerStats.GetStat(stat);
+                }
+                finally
+                {
+                    shouldIgnoreNextPatch = false;
+                }
                 return false;
             }
 

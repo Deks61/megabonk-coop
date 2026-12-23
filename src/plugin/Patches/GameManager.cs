@@ -14,7 +14,7 @@ namespace OmniBonk.Patches
         [HarmonyPatch(nameof(GameManager.GetPlayerInventory))]
         public static bool GetPlayerInventory_Prefix(ref PlayerInventory __result)
         {
-            if (!synchronizationService.HasNetplaySessionStarted())
+            if (!synchronizationService.HasNetplaySessionStarted() || MoneyFlyingPatches.IsInLocalMoneyPickup)
             {
                 return true;
             }

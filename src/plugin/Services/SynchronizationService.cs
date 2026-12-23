@@ -2752,8 +2752,14 @@ namespace OmniBonk.Services
                 if (isServer && pickup.ePickup == EPickup.Rage) //Apply rage on server since projectiles are spawned server side
                 {
                     playerManagerService.AddGetNetplayerPositionRequest(applied.OwnerId);
-                    netPlayer.Inventory.statusEffects.OnPickupTriggered(pickup);
-                    playerManagerService.UnqueueNetplayerPositionRequest();
+                    try
+                    {
+                        netPlayer.Inventory.statusEffects.OnPickupTriggered(pickup);
+                    }
+                    finally
+                    {
+                        playerManagerService.UnqueueNetplayerPositionRequest();
+                    }
                 }
 
                 try
@@ -3780,7 +3786,10 @@ namespace OmniBonk.Services
                         var shrineGreed = interactableObj.GetComponent<InteractableShrineGreed>();
                         if (shrineGreed != null)
                         {
-                            shrineGreed.Interact();
+                            using (MoneyUtilityPatches.EnterSuppressRemoteMoneySpawn())
+                            {
+                                shrineGreed.Interact();
+                            }
                             break;
                         }
 
@@ -3836,8 +3845,14 @@ namespace OmniBonk.Services
                         if (interactableTumbleWeed != null)
                         {
                             playerManagerService.AddGetNetplayerPositionRequest(used.OwnerId);
-                            interactableTumbleWeed.Interact();
-                            playerManagerService.UnqueueNetplayerPositionRequest();
+                            try
+                            {
+                                interactableTumbleWeed.Interact();
+                            }
+                            finally
+                            {
+                                playerManagerService.UnqueueNetplayerPositionRequest();
+                            }
                             break;
                         }
 
@@ -3846,12 +3861,17 @@ namespace OmniBonk.Services
                         {
                             // P1-11: finally, or a throw strands the request and redirects our position reads.
                             playerManagerService.AddGetNetplayerPositionRequest(used.OwnerId);
+                            Plugin.Instance.SavePlayerInventoryActions();
                             try
                             {
-                                interactablePot.Interact();
+                                using (MoneyUtilityPatches.EnterSuppressRemoteMoneySpawn())
+                                {
+                                    interactablePot.Interact();
+                                }
                             }
                             finally
                             {
+                                Plugin.Instance.RestorePlayerInventoryActions();
                                 playerManagerService.UnqueueNetplayerPositionRequest();
                             }
                             break;
